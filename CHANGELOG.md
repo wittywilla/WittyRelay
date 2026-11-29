@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### New
+
+- **A busy answer says when to come back** (#15): `retryAfterSec` in the registration answer, the time until
+  that address's or server's oldest registration leaves the one-minute window. Servers from 0.9.0-alpha wait that
+  long rather than a fixed minute; older servers ignore it. The default per-server allowance stays at 10 a minute:
+  the per-address one binds first, and 0.9.0 servers send an unchanged device list only at the 5-minute renewal.
+
 ### Fixed
 
 - **Admin page: a link to part of a page lands below the top bar** (#13). Skip to content, and the sections on
