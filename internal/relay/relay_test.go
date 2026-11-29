@@ -62,7 +62,10 @@ func startRelay(t *testing.T, cfg Config) *Relay {
 
 func node(t *testing.T, b byte) host.Host {
 	t.Helper()
-	h, err := libp2p.New(libp2p.Identity(key(t, b)), libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"),
+	// QUIC too, on loopback: a node that dials the relay's QUIC address with no QUIC socket of its own opens
+	// one on every network card to dial from, and on Windows each new test binary that does asks the user
+	// to let it through the firewall.
+	h, err := libp2p.New(libp2p.Identity(key(t, b)), libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"),
 		libp2p.DisableMetrics(), libp2p.EnableRelay())
 	if err != nil {
 		t.Fatal(err)
