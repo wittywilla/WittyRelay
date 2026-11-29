@@ -1,8 +1,10 @@
 # WittyRelay
 
-A relay for [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer)'s peer-to-peer connections, that you can run yourself in Docker.
+An optional, free relay for [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer), that you can run yourself in Docker. A relay is a small program on the internet that passes a connection on between two ends that can't reach each other.
 
-Most of the time an app away from home connects **straight** to its server: the two find each other and "punch a hole" through both routers. Sometimes that can't work: both ends behind strict routers, an internet provider that shares one address between customers on each side, a school or office network that lets no UDP out. Then the connection needs something in the middle that both ends can reach. That's a relay.
+**Nobody has to have one.** A server works away from home without it. A relay of your own helps on networks where an app and its server can't connect directly.
+
+Most of the time an app away from home connects **straight** to its server: the two find each other and "punch a hole" through both routers. Sometimes that can't work: both ends behind strict routers, an internet provider that shares one address between customers on each side, a school or office network that lets no UDP out (UDP is the quick kind of internet traffic a direct connection uses). Then the connection needs something in the middle that both ends can reach. That's a relay.
 
 WittyRelay is that relay. **It can't see what it carries.** Everything is encrypted between the app and the server with keys only they hold; the relay passes on bytes it can't read. It sees which server and which device are talking, when, and how much.
 
@@ -24,7 +26,7 @@ The hosted WittyRelay is planned as a **free** service. Until then, and whenever
 
 ## What you need
 
-- A machine **both ends can reach**: a small rented server (VPS), or a computer at a place with a public IP address and a forwarded port. A relay at the same home as the server doesn't help apps reach that server.
+- A machine **both ends can reach**: a small rented server (VPS), or a computer at a place with a public IP address and a forwarded port (port forwarding is a router setting that passes what arrives from the internet on one port to one computer behind it). A relay at the same home as the server doesn't help apps reach that server.
 - Docker with Compose.
 - Port **4001**, UDP and TCP, open to the internet.
 - A name or public IP address for it, like `relay.example.com`.
@@ -61,9 +63,38 @@ docker run -d --name wittyrelay --restart unless-stopped \
   ghcr.io/wittywilla/wittyrelay:latest
 ```
 
+The image is `ghcr.io/wittywilla/wittyrelay`, for Linux on amd64 (most PCs and rented servers) and arm64 (64-bit ARM, such as a Raspberry Pi with a 64-bit system). `latest` is the newest release. A version number, such as `0.2.0` or `0.2`, stays on that version.
+
+### Updating
+
+1. Fetch the new image:
+
+   ```bash
+   docker compose pull
+   ```
+
+2. Start it:
+
+   ```bash
+   docker compose up -d
+   ```
+
+Keep the `wittyrelay-data` volume: it holds the relay's ID, the admin password's hash and saved settings, so nothing has to be done on any server. Servers from 0.9.0-alpha notice the restart and register again within seconds. Older ones do at their next renewal, within five minutes.
+
+Without Compose: `docker pull ghcr.io/wittywilla/wittyrelay:latest`, then `docker rm -f wittyrelay` and the `docker run` line again.
+
 ## Point your server at it
 
-On the server: **Settings → Remote Access → Peer-to-peer connections → Your own WittyRelay**. Paste the relay's address and the access key, choose **Check**, and read what the relay allows. Then **Use this relay**. The server registers, tells the relay which of its devices may come through, and renews that every five minutes.
+The server needs **Use this server away from home** turned on first. It's on the server's **Remote access** settings page. Then:
+
+1. Open **Settings → Remote access → Advanced and other ways in → Private connections → Your own WittyRelay**. (A private connection is how an app reaches its server away from home: the two connect to each other, encrypted, with nobody's service in between.)
+2. Paste the relay's address (the one ending in `/p2p/12D3KooW…`) and the access key.
+3. Choose **Check**, and read what the relay allows.
+4. Choose **Use this relay**. Within a few seconds it says **Working**.
+
+The server registers, tells the relay which of its devices may come through, and renews that every five minutes. A server can use up to four relays. It registers with each one on its own, so a relay that's down doesn't hold up the others, and when a relay restarts the server registers again within seconds.
+
+The same steps from the server's side: [Your own WittyRelay](https://github.com/wittywilla/WittyMediaServer/blob/v0.9.0-alpha/docs/REMOTE.md#your-own-wittyrelay) in WittyMediaServer's documentation.
 
 Apps need nothing: they use the relay by themselves whenever a direct connection can't be made, and show that they are.
 
@@ -106,7 +137,7 @@ Every limit is told to the server **before it uses the relay** (Settings shows t
 | Servers at once | 32 | The relay |
 | Connections per server | 8 | The relay |
 | Servers from one IP address | 4 | The relay |
-| Registrations per minute, per address | 10 | The relay |
+| Registrations per minute, per address and per server | 10 | The relay; it answers `busy` and says when to come back |
 
 ## Settings
 
@@ -139,6 +170,8 @@ From `docker-compose.yml`'s `environment`, or a JSON file (see [`deploy/wittyrel
 
 A configuration that can't work (a `key` relay with no keys, a speed that isn't a number) stops it at start with the reason.
 
+The program also has a few commands, run as `docker compose run --rm wittyrelay <command>`: `key` (prints a new access key), `id` (prints the relay's ID), `version`, `health` (what Docker's health check runs) and `admin-password` (see [Admin page](#admin-page)).
+
 ## Health and metrics
 
 On port 8080, which the Compose file opens to the machine itself only:
@@ -157,8 +190,9 @@ WittyMediaServer and its apps connect with [libp2p](https://libp2p.io). A relay 
 WittyRelay is that relay with what a relay for other people needs:
 
 - **Registration** (`/wittyrelay/register/1.0.0`). A server proves who it is (libp2p does that on every connection), shows an access key if the relay needs one, and lists the devices that may reach it. Only a registered server holds a place, and only a listed device reaches it. The list is the server's word: renewed every five minutes, forgotten fifteen minutes after it was last heard, so a device removed on the server loses the relay too.
+- **A busy answer says when to come back.** A relay that has had too many registrations from one address or one server in a minute answers `busy` with `retryAfterSec`: the seconds until it takes one again. Servers from 0.9.0-alpha wait that long (5 seconds at least, 10 minutes at most); older ones wait a little over a minute.
 - **Limits said first** (`/wittymedia/relay-info/1.0.0`). Any node can ask what the relay allows, and a registration's answer carries the same.
-- **Health said too.** The same answer carries `health`: `{"state": "ok" | "busy" | "full" | "starting", "load": 0–100}`, the load rounded to 10%. A server shows it on its remote access screen; `busy` means most of what the relay allows is in use, `full` that it takes no new servers (registered ones keep their place). It says how full the relay is, never who uses it.
+- **Health said too.** The same answer carries `health`: `{"state": "ok" | "busy" | "full" | "starting", "load": 0–100}`, the load rounded to 10%. A server shows it on its **Remote access** settings page; `busy` means most of what the relay allows is in use, `full` that it takes no new servers (registered ones keep their place). It says how full the relay is, never who uses it.
 - **Speed limits** per connection and in all, on top of libp2p's limits on time and data.
 
 Why circuit relay v2 and not TURN: both ends already speak it, it already carries the encrypted libp2p connection unchanged, and the apps already switch from a relay to a direct connection the moment one can be made. TURN would mean a second way of connecting in every app, with its own credentials, for the same result.
@@ -186,7 +220,7 @@ Go 1.27. CI runs the tests with the race detector, a minute of fuzzing, `govulnc
 
 Working on the admin page: `go run ./internal/admin/uidemo` serves it over a made-up relay at `http://localhost:18081` (setup token `demo-setup-token`). The pages are Go templates in `internal/admin/web`, with one stylesheet and one small script, embedded in the binary: no build step.
 
-**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.8.1-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order: this repository's is item 7.9.
+**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.9.0-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order: this repository's is item 7.9.
 
 ## Licence
 
