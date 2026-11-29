@@ -27,7 +27,7 @@
   </li>
   <li class="card">
     <h2>Add the relay on the server</h2>
-    <p>On the WittyMediaServer: <strong>Settings → Remote Access → Peer-to-peer connections → Your own WittyRelay</strong>. Paste one of these addresses{{if ne .Access "open"}} and the access key{{end}}, choose <strong>Check</strong> to read what the relay allows, then <strong>Use this relay</strong>.</p>
+    <p>On the WittyMediaServer: <strong>Settings → Remote access → Advanced and other ways in → Private connections → Your own WittyRelay</strong>. Paste one of these addresses{{if ne .Access "open"}} and the access key{{end}}, choose <strong>Check</strong> to read what the relay allows, then <strong>Use this relay</strong>.</p>
     {{if .Addrs}}
     <ul class="addrs">
       {{range .Addrs}}<li><code>{{.}}</code> <button class="btn ghost small" type="button" data-copy="{{.}}">Copy</button></li>{{end}}

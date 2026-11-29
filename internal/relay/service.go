@@ -45,7 +45,7 @@ import (
 )
 
 // Version is set at build time.
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 // UserAgent is what other nodes are told this is.
 const UserAgent = "wittyrelay/1"
@@ -207,7 +207,7 @@ func Start(cfg Config, key crypto.PrivKey, log *slog.Logger) (*Relay, error) {
 		"kbps", cfg.Limits.Kbps, "totalKbps", cfg.Limits.TotalKbps, "maxHeight", cfg.Limits.MaxHeight,
 		"dataMiB", cfg.Limits.DataMiB, "minutes", cfg.Limits.Minutes, "servers", cfg.Limits.Servers, "circuits", cfg.Limits.Circuits)
 	for _, a := range r.Addrs() {
-		log.Info("relay address, for Settings → Remote Access on a server", "address", a)
+		log.Info("relay address, for a server's Settings → Remote access → Advanced and other ways in → Private connections → Your own WittyRelay", "address", a)
 	}
 	if len(cfg.Announce) == 0 && !cfg.AllowPrivate {
 		log.Warn("no public address is set (WITTYRELAY_ANNOUNCE); servers are told what this machine finds, which behind NAT or in Docker is usually a private one")
