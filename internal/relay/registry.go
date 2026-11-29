@@ -71,8 +71,13 @@ func (r *registry) register(server peer.ID, ip netip.Addr, req RegisterRequest) 
 	// hands one home a great many addresses, so they count as one (netOf).
 	// Per server only once the key is right, so a stranger making up server
 	// IDs can't fill the table every server's renewals are counted in.
-	if !r.tries.allow("ip:" + netOf(ip).String()) {
-		return refuse("busy", "Too many registrations; try again in a minute.")
+	busy := func(after time.Duration) RegisterResponse {
+		res := refuse("busy", "Too many registrations; try again in a minute.")
+		res.RetryAfterSec = int((after + time.Second - 1) / time.Second)
+		return res
+	}
+	if ok, after := r.tries.allowOr("ip:" + netOf(ip).String()); !ok {
+		return busy(after)
 	}
 	if req.V != 1 {
 		return refuse("bad", "This relay speaks version 1 of the registration.")
@@ -83,8 +88,8 @@ func (r *registry) register(server peer.ID, ip netip.Addr, req RegisterRequest) 
 		}
 		return refuse("key", "That access key isn't one this relay knows.")
 	}
-	if !r.tries.allow("id:" + server.String()) {
-		return refuse("busy", "Too many registrations; try again in a minute.")
+	if ok, after := r.tries.allowOr("id:" + server.String()); !ok {
+		return busy(after)
 	}
 	if len(req.Devices) > r.cfg.Limits.DevicesPerServer {
 		return refuse("bad", "Too many devices listed for this relay.")
@@ -232,6 +237,13 @@ func newWindow(limit int, span time.Duration, maxKeys int) *window {
 }
 
 func (w *window) allow(key string) bool {
+	ok, _ := w.allowOr(key)
+	return ok
+}
+
+// allowOr is allow, and when it says no, how long until key's oldest try leaves the window and
+// the next one is allowed.
+func (w *window) allowOr(key string) (bool, time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	now := w.now()
@@ -244,7 +256,7 @@ func (w *window) allow(key string) bool {
 	}
 	list, known := w.tries[key]
 	if !known && len(w.tries) >= w.max {
-		return false
+		return false, w.span
 	}
 	keep := list[:0]
 	for _, t := range list {
@@ -254,8 +266,12 @@ func (w *window) allow(key string) bool {
 	}
 	if len(keep) >= w.limit {
 		w.tries[key] = keep
-		return false
+		after := w.span
+		if len(keep) > 0 {
+			after = w.span - now.Sub(keep[len(keep)-w.limit])
+		}
+		return false, max(after, time.Second)
 	}
 	w.tries[key] = append(keep, now)
-	return true
+	return true, 0
 }

@@ -58,6 +58,9 @@ type RegisterResponse struct {
 	Error  string `json:"error,omitempty"`
 	TTLSec int    `json:"ttlSec,omitempty"`
 	Offer  Offer  `json:"offer"`
+	// RetryAfterSec, with busy, is how long until this relay takes a registration from that server
+	// again. Servers from 0.9.0 wait that long; older ones ignore it and wait a little over a minute.
+	RetryAfterSec int `json:"retryAfterSec,omitempty"`
 }
 
 const (

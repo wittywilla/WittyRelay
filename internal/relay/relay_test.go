@@ -400,3 +400,38 @@ func TestExamplePlaceholderKeyIsRefused(t *testing.T) {
 		t.Fatalf("the docker-compose example's key was taken: %v", err)
 	}
 }
+
+// Busy says when to come back: when the oldest try in the window leaves it.
+func TestBusySaysWhenToComeBack(t *testing.T) {
+	at := time.Unix(1_000_000, 0)
+	w := newWindow(3, time.Minute, 8)
+	w.now = func() time.Time { return at }
+	for i := range 3 {
+		if !w.allow("ip:x") {
+			t.Fatalf("try %d", i+1)
+		}
+		at = at.Add(10 * time.Second)
+	}
+	// Tries at 0, 10 and 20 s; now 30 s: the one at 0 s leaves at 60 s.
+	if ok, after := w.allowOr("ip:x"); ok || after != 30*time.Second {
+		t.Fatalf("%v %v", ok, after)
+	}
+	at = at.Add(30 * time.Second)
+	if ok, _ := w.allowOr("ip:x"); !ok {
+		t.Fatal("not allowed once the oldest try left the window")
+	}
+
+	cfg := testConfig()
+	cfg.Access = "open"
+	cfg.Limits.RegisterPerMinute = 1
+	reg := newRegistry(&cfg, newMetrics())
+	id, _ := peer.IDFromPrivateKey(key(t, 50))
+	ip := ipOf(ma.StringCast("/ip4/203.0.113.7/tcp/1"))
+	if res := reg.register(id, ip, RegisterRequest{V: 1}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	res := reg.register(id, ip, RegisterRequest{V: 1})
+	if res.OK || res.Reason != "busy" || res.RetryAfterSec < 1 || res.RetryAfterSec > 60 {
+		t.Fatalf("%+v", res)
+	}
+}
