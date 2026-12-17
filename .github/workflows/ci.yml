@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
-        run: rustup toolchain install 1.95 --profile minimal --component rustfmt clippy && rustup default 1.95
+        run: rustup toolchain install 1.95 --profile minimal -c rustfmt -c clippy && rustup default 1.95
       - uses: Swatinem/rust-cache@v2
       - name: Formatting
         run: cargo fmt --all --check
