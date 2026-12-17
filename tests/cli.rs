@@ -2,6 +2,7 @@
 //! REL-001..007 and REL-048: the command line and the graceful stop, on the built binary.
 use std::io::Write;
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 fn bin(dir: &std::path::Path) -> Command {
