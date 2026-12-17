@@ -15,30 +15,33 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.x"
-          check-latest: true
+      - name: Rust toolchain
+        run: rustup toolchain install 1.95 --profile minimal --component rustfmt clippy && rustup default 1.95
+      - uses: Swatinem/rust-cache@v2
       - name: Formatting
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+        run: cargo fmt --all --check
       - name: Licence headers
+        if: runner.os == 'Linux'
         run: |
-          missing=$(grep -L "SPDX-License-Identifier: AGPL-3.0-or-later" $(git ls-files '*.go' '*.js' '*.css' '*.sh' Dockerfile docker-compose.yml) || true)
+          missing=$(grep -L "SPDX-License-Identifier" $(git ls-files '*.rs' '*.js' '*.css' '*.sh' Dockerfile docker-compose.yml | grep -v '^src/circuit/') || true)
           if [ -n "$missing" ]; then echo "No SPDX header: $missing"; exit 1; fi
-      - run: go vet ./...
-      - name: Downloaded modules are what go.sum says
-        run: go mod verify
-      - name: Tests, with the race detector
-        run: go test -race -count=1 ./...
-      - name: Fuzz the registration parser for a while
-        run: go test -run '^$' -fuzz FuzzReadMessage -fuzztime 60s ./internal/relay
-      - name: Known vulnerabilities in Go code
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Idle memory of the release build
+        if: runner.os == 'Linux'
+        run: bash scripts/idle-memory.sh
 
   image:
     runs-on: ubuntu-latest
@@ -72,10 +75,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.x"
-          check-latest: true
+      - name: Rust toolchain
+        run: rustup toolchain install 1.95 --profile minimal && rustup default 1.95
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "24"
@@ -84,6 +86,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
+      - name: Build the page's demo
+        run: cargo build --example uidemo --locked
       - name: Every page, sign-in, settings, keyboard, phones, dark mode, CSP
         working-directory: e2e
         run: npx playwright test

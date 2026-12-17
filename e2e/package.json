@@ -1,7 +1,7 @@
 {
   "name": "wittyrelay-e2e",
   "private": true,
-  "description": "Headless browser test of WittyRelay's admin page, over a made-up relay (internal/admin/uidemo).",
+  "description": "Headless browser test of WittyRelay's admin page, over a made-up relay (examples/uidemo.rs).",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {

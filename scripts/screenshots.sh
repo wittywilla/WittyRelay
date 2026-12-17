@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Starts a relay in Docker with the admin page on, puts made-up servers and
-# devices on it (scripts/fakeload), and sets the admin password, for taking
+# devices on it (examples/fakeload.rs), and sets the admin password, for taking
 # the docs' pictures (e2e/screenshots.js). Everything stays on this machine.
 #   docker build -t wittyrelay:shots . && scripts/screenshots.sh wittyrelay:shots
 # Runs the load until stopped; then remove the relay with: scripts/screenshots.sh stop
@@ -10,7 +10,7 @@ name=wr-shots
 if [ "${1:-}" = stop ]; then
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker volume rm wr-shots-data >/dev/null 2>&1 || true
-  pkill -f "fakeload" || true
+  pkill -f "examples/fakeload" || pkill -f "fakeload" || true
   exit 0
 fi
 img=${1:-wittyrelay:shots}
@@ -33,4 +33,4 @@ curl -fsS -o /dev/null -c "$jar" -b "$jar" -H "Origin: $base" --data-urlencode "
 rm -f "$jar"
 id=$(docker exec "$name" wittyrelay id)
 echo "relay $id; admin page $base; made-up load running until stopped (Ctrl-C)"
-exec go run ./scripts/fakeload -relay "/ip4/127.0.0.1/tcp/14001/p2p/$id" -key "$key" -servers 2 -devices 2 -kbps 5000
+exec cargo run --release --locked --example fakeload -- --relay "/ip4/127.0.0.1/tcp/14001/p2p/$id" --key "$key" --servers 2 --devices 2 --kbps 5000

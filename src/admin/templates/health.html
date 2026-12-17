@@ -1,0 +1,59 @@
+{% extends "layout.html" %}{% block content %}{% set d = data %}
+<div class="page-head">
+  <h1>Health</h1>
+  <p class="muted">What the relay checks about itself, its addresses, and its recent warnings.</p>
+</div>
+
+<section class="card" aria-labelledby="checks-title">
+  <h2 id="checks-title">Checks</h2>
+  <ul class="checks">
+    {% for c in d.checks %}
+    <li class="check" data-state="{{ c.state }}">
+      <span class="dot" aria-hidden="true"></span>
+      <div>
+        <strong>{{ c.title }}</strong><span class="visually-hidden"> ({% if c.state == "ok" %}fine{% elif c.state == "warn" %}needs a look{% elif c.state == "bad" %}a problem{% else %}to know{% endif %})</span>
+        {% if c.detail %}<p>{{ c.detail }}</p>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<div class="cols">
+  <section class="card" aria-labelledby="addr-title">
+    <h2 id="addr-title">Public addresses</h2>
+    <p class="muted small">What servers are told to reach this relay at. The last part is the relay's ID, which servers check on every connection.</p>
+    {% if d.addrs %}
+    <ul class="addrs">
+      {% for a in d.addrs %}<li><code>{{ a }}</code> <button class="btn ghost small" type="button" data-copy="{{ a }}">Copy</button></li>{% endfor %}
+    </ul>
+    {% else %}<p class="empty">No addresses yet.</p>{% endif %}
+  </section>
+
+  <section class="card" aria-labelledby="ports-title">
+    <h2 id="ports-title">Ports</h2>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Port</th><th scope="col">What for</th><th scope="col">Open to</th></tr></thead>
+        <tbody>
+          {% for p in d.ports %}<tr><td class="nowrap"><code>{{ p.port }}/{{ p.proto }}</code></td><td>{{ p.what }}</td><td>{% if p.public %}The internet{% else %}This machine only{% endif %}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<section class="card" aria-labelledby="err-title">
+  <h2 id="err-title">Recent warnings and errors</h2>
+  <p class="muted small">The last 50, newest first. Only the message is kept: never addresses, keys, or anything the relay carries.</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th scope="col">When (UTC)</th><th scope="col">Level</th><th scope="col">What</th></tr></thead>
+      <tbody>
+        {% for e in d.errors %}<tr><td class="nowrap">{{ e.time }}</td><td><span class="lvl" data-level="{{ e.level }}">{{ e.level }}</span></td><td>{{ e.message }}{% if e.detail %} <span class="muted">({{ e.detail }})</span>{% endif %}</td></tr>
+        {% else %}<tr><td colspan="3" class="empty">None since the relay started.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

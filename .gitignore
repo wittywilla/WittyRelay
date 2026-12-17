@@ -1,4 +1,6 @@
+/target/
 /wittyrelay
 /wittyrelay.exe
 /dist/
 /data/
+node_modules/

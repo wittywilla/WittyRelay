@@ -111,7 +111,7 @@ On the admin listener only (not on the health and metrics port). Every response 
 
 Without a session a page answers 303 to `/login` (or `/setup`), and `/api/status` and every `POST` answer 401. A `POST` with a session but without its CSRF token answers 403. Anything else is 404 or 405. A name that isn't allowed answers 421.
 
-Each of these is tested for its sign-in and CSRF rules in `internal/admin/admin_test.go`, the whole page in a browser by `e2e/` (Playwright), and the image as the Compose file runs it by `scripts/docker-admin-check.sh`.
+Each of these is tested for its sign-in and CSRF rules in `src/admin/tests.rs`, the whole page in a browser by `e2e/` (Playwright), and the image as the Compose file runs it by `scripts/docker-admin-check.sh`.
 
 ## On a phone
 

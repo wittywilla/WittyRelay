@@ -210,15 +210,16 @@ Why circuit relay v2 and not TURN: both ends already speak it, it already carrie
 ## Building
 
 ```bash
-go test -race ./...
-go build ./cmd/wittyrelay
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo build --release --bin wittyrelay
 docker build -t wittyrelay .
 docker buildx build --platform linux/amd64,linux/arm64 -t wittyrelay .
+scripts/idle-memory.sh   # idle resident memory of the release build
 ```
 
-Go 1.27. CI runs the tests with the race detector, a minute of fuzzing, `govulncheck`, the admin page in a headless browser (`cd e2e && npm ci && npx playwright test`, over a made-up relay), and builds and starts the image for both platforms, then goes through the admin page in it as the Compose file runs it (`scripts/docker-admin-check.sh`).
+Rust 1.95. CI runs fmt, clippy and the tests on Linux, macOS and Windows, the idle-memory check, the admin page in a headless browser (`cd e2e && npm ci && npx playwright test`, over a made-up relay), and builds and starts the image for both platforms, then goes through the admin page in it as the Compose file runs it (`scripts/docker-admin-check.sh`). How the Go relay was ported, row by row: [docs/RUST-PORT.md](docs/RUST-PORT.md).
 
-Working on the admin page: `go run ./internal/admin/uidemo` serves it over a made-up relay at `http://localhost:18081` (setup token `demo-setup-token`). The pages are Go templates in `internal/admin/web`, with one stylesheet and one small script, embedded in the binary: no build step.
+Working on the admin page: `cargo run --example uidemo` serves it over a made-up relay (setup token `demo-setup-token`). The pages are templates in `src/admin/templates`, with one stylesheet and one small script, embedded in the binary: no build step. `cargo run --example fakeload` puts made-up servers and devices on a running relay.
 
 **Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.9.0-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order: this repository's is item 7.9.
 
