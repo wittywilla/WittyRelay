@@ -946,7 +946,7 @@ async fn the_health_page_says_what_the_relay_checks() {
         "No warnings in the last hour",
         "Public addresses",
         "relay.example.com",
-        "/p2p/12D3KooWRe1ayFakeDataForScreenshotsOnly7rX2mQ9vB4nT8kLp",
+        "12D3KooWRe1ayFakeDataForScreenshotsOnly7rX2mQ9vB4nT8kLp",
         "Ports",
         &format!("{port}/UDP"),
         &format!("{port}/TCP"),
