@@ -927,3 +927,139 @@ fn formatting() {
         assert_eq!(fmt_dur(Duration::from_secs(d)), want, "fmt_dur({d})");
     }
 }
+
+#[tokio::test]
+async fn the_health_page_says_what_the_relay_checks() {
+    let hz = Harness::new();
+    let (tok, _) = hz.setup().await;
+    let port = Config::default().port;
+    let page = hz.get("/health", &tok).await.text_body();
+    for want in [
+        "Checks",
+        "Listening",
+        &format!("On port {port}, UDP (QUIC) and TCP."),
+        "Servers are told: OK",
+        "Load 40%.",
+        "Access keys required",
+        "1 access key set. Only servers given one can register.",
+        "Settings can be saved",
+        "No warnings in the last hour",
+        "Public addresses",
+        "relay.example.com",
+        "/p2p/12D3KooWRe1ayFakeDataForScreenshotsOnly7rX2mQ9vB4nT8kLp",
+        "Ports",
+        &format!("{port}/UDP"),
+        &format!("{port}/TCP"),
+    ] {
+        assert!(page.contains(want), "the health page lacks {want:?}");
+    }
+    // A warning in the last hour is counted and listed, and one older than that is not.
+    hz.log.warn("a peer misbehaved", &[("reason", "too many streams")]);
+    let page = hz.get("/health", &tok).await.text_body();
+    assert!(page.contains("1 warning or error in the last hour"), "{page}");
+    assert!(page.contains("a peer misbehaved"));
+    hz.add(Duration::from_secs(2 * 3600));
+    let res = hz.login(PASSWORD).await;
+    let (tok, _) = hz.session(&res);
+    let page = hz.get("/health", &tok).await.text_body();
+    assert!(page.contains("No warnings in the last hour"), "an old warning is not this hour's");
+    // Nothing secret is on it.
+    assert!(!page.contains(SECRET_KEY) && !page.contains(SECRET_METRICS));
+}
+
+#[tokio::test]
+async fn the_connect_page_walks_through_pointing_a_server_at_the_relay() {
+    let hz = Harness::new();
+    let (tok, _) = hz.setup().await;
+    let page = hz.get("/connect", &tok).await.text_body();
+    let port = Config::default().port;
+    for want in [
+        "Connect a server",
+        "Open the relay's port",
+        &format!("{port}/UDP"),
+        &format!("{port}/TCP"),
+        "Give the server owner an access key",
+        "WITTYRELAY_KEYS",
+        "Add the relay on the server",
+        "Paste one of these addresses and the access key",
+        "relay.example.com",
+        "Check it worked",
+        "every five minutes",
+        "docker-compose.yml",
+    ] {
+        assert!(page.contains(want), "the connect page lacks {want:?}");
+    }
+    // The ports kept to this machine are said not to be opened, and are not in the list to open.
+    assert!(page.contains("stay closed to the internet"));
+    // Keys are never shown, not even the one that is set.
+    assert!(!page.contains(SECRET_KEY) && !page.contains(SECRET_METRICS));
+    // Just after the password is set, the page welcomes the person.
+    let page = hz.get("/connect?welcome=1", &tok).await.text_body();
+    assert!(page.contains("The password is set and you're signed in."));
+}
+
+/// A relay that counts how often its numbers are read.
+struct Counting(Fake, std::sync::atomic::AtomicUsize);
+
+impl Source for Counting {
+    fn snapshot(&self) -> crate::snapshot::Snapshot {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.snapshot()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sample_job_reads_the_counters_every_five_seconds_until_told_to_stop() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let cfg = Config::default();
+    let clock = Arc::new(Mutex::new(start()));
+    let c2 = clock.clone();
+    let now: Clock = Arc::new(move || *c2.lock().unwrap());
+    let src = Arc::new(Counting(
+        Fake::with_clock(&cfg, now.clone()),
+        Default::default(),
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let o = Options {
+        config: cfg.clone(),
+        config_path: dir.path().join("wittyrelay.json"),
+        env: Arc::new(|_| None),
+        data_dir: dir.path().display().to_string(),
+        log: Logger::discard(Arc::new(LogRing::new(10))),
+        now,
+        load: Arc::new(|| Ok(Config::default())),
+        setup_token: SETUP_TOKEN.into(),
+    };
+    let s = Server::new(src.clone(), o).unwrap();
+    assert_eq!(SAMPLE_EVERY, Duration::from_secs(5));
+    assert_eq!(src.1.load(SeqCst), 1, "one reading as it starts");
+    let stop = Arc::new(Notify::new());
+    let job = tokio::spawn(s.clone().run(stop.clone()));
+    // The tokio clock is stopped and moves only as this test moves it.
+    let pass = |secs: u64| async move {
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+    };
+    pass(0).await;
+    assert_eq!(src.1.load(SeqCst), 1, "the first tick is not a reading");
+    pass(4).await;
+    assert_eq!(src.1.load(SeqCst), 1, "four seconds in: not yet");
+    pass(1).await;
+    assert_eq!(src.1.load(SeqCst), 2, "five seconds in");
+    pass(5).await;
+    assert_eq!(src.1.load(SeqCst), 3, "ten");
+    pass(4).await;
+    assert_eq!(src.1.load(SeqCst), 3);
+    // A long stall is one reading, not a burst to catch up.
+    pass(60).await;
+    assert_eq!(src.1.load(SeqCst), 4, "a missed tick is not made up");
+    stop.notify_one();
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(job.is_finished(), "told to stop, it ends");
+    pass(30).await;
+    assert_eq!(src.1.load(SeqCst), 4, "and reads nothing more");
+}

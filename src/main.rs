@@ -294,7 +294,21 @@ async fn wait_for_signal() {
     tokio::select! { _ = a.recv() => {}, _ = b.recv() => {} }
 }
 
-#[cfg(not(unix))]
+/// Windows has no SIGTERM: Ctrl-C, Ctrl-Break, the console window closing, and the machine logging
+/// off or shutting down all stop the relay the same careful way.
+#[cfg(windows)]
 async fn wait_for_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+    let (Ok(mut a), Ok(mut b), Ok(mut c), Ok(mut d), Ok(mut e)) = (
+        ctrl_c(),
+        ctrl_break(),
+        ctrl_close(),
+        ctrl_logoff(),
+        ctrl_shutdown(),
+    ) else {
+        return;
+    };
+    tokio::select! {
+        _ = a.recv() => {}, _ = b.recv() => {}, _ = c.recv() => {}, _ = d.recv() => {}, _ = e.recv() => {},
+    }
 }

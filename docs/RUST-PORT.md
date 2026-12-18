@@ -13,7 +13,7 @@ client, `tests/cli.rs` on the built binary), and `e2e/` (Playwright) for the adm
 
 | Row | Rust test | State |
 |---|---|---|
-| REL-001 run, setup token, SIGTERM stop | `tests/cli.rs::it_stops_within_five_seconds_of_sigterm` | done on Unix; Windows partial (no SIGTERM, Ctrl-C only) |
+| REL-001 run, setup token, SIGTERM stop | `tests/cli.rs::it_stops_within_five_seconds_of_sigterm`, `it_says_the_setup_token_until_a_password_is_set` | done on Unix. On Windows the relay now also stops on Ctrl-Break, the console closing, logoff and shutdown (`wait_for_signal`); no test sends those (it needs a console and `unsafe`, which the crate forbids), so Windows is **partial** |
 | REL-002 `key` | `cli::key_prints_24_random_bytes_as_base64url`, `config::the_example_placeholder_key_is_refused` | done |
 | REL-003 `id` | `cli::id_creates_the_identity_once_and_repeats_it` | done |
 | REL-004 `health` | `cli::health_fails_when_nothing_listens`, `relay::relay_info_and_the_http_port` | done |
@@ -28,7 +28,7 @@ client, `tests/cli.rs` on the built binary), and `e2e/` (Playwright) for the adm
 | REL-014..016, 018 limits | `config::resource_limits_follow_the_configuration`, `relay::registrations_are_limited`, `health::ipv6_connections_count_by_56` | done (defaults checked in `config_from_the_environment_wins_and_is_checked`) |
 | REL-017 registrations per minute | `relay::registrations_are_limited` | done |
 | REL-019 TTL | `registry::registrations_expire`, `config::go_durations_are_read_and_written` | done |
-| REL-020 memory | `config::resource_limits_follow_the_configuration` | partial: the Go memory limit has no Rust equivalent; the value sizes the budgets only |
+| REL-020 memory | `config::resource_limits_follow_the_configuration`, `guard::tests::a_relay_past_its_memory_limit_takes_no_new_connections`, admin `status_shows_health_connections_and_network_limits` | done: Go set a soft limit on its garbage collector; Rust has none, so the limit is held at the door: past it (resident memory) new connections are refused, and the status page says "used of limit". Also sizes nothing else |
 | REL-021..023 speed, height, data, minutes | `config::admin_settings_are_checked_and_read_from_the_environment` | done (Go had no test for 022/023; ranges now tested) |
 | REL-024, 025 name, note, listen, announce | `config::config_from_the_environment_wins_and_is_checked`, `config::host_port_splitting` | done |
 | REL-026 health server | `relay::http_routes_follow_the_spec`, `relay::relay_info_and_the_http_port` | done |
@@ -43,16 +43,16 @@ client, `tests/cli.rs` on the built binary), and `e2e/` (Playwright) for the adm
 | REL-036 setup | `admin::tests::setup` | done |
 | REL-037 login | `admin::tests::login_and_rate_limit`, `login_only_where_the_cookie_will_be_kept`, `sessions_expire` | done |
 | REL-038 status | `admin::tests::status_api`, `status_shows_health_connections_and_network_limits`, `formatting` | done |
-| REL-039 health page | `admin::tests::status_shows_health_connections_and_network_limits`, e2e `health` | partial: the Go suite had no direct test; covered by e2e |
-| REL-040 connect page | e2e `connect` | partial: e2e only (as in Go: no unit test) |
+| REL-039 health page | `admin::tests::the_health_page_says_what_the_relay_checks`, `status_shows_health_connections_and_network_limits`, e2e `health` | done (checks, addresses, ports, warnings in the last hour and ageing out, no secrets) |
+| REL-040 connect page | `admin::tests::the_connect_page_walks_through_pointing_a_server_at_the_relay`, e2e `connect` | done (steps, ports to open, keys never shown, welcome note) |
 | REL-041 settings page | `admin::tests::settings`, e2e bad and good values | done |
 | REL-042 password change | `admin::tests::password_change_signs_out_others` | done |
 | REL-043 root, assets, headers | `admin::tests::headers`, `no_secrets_on_any_page`, `public_endpoints` | done |
 | REL-044 phones, dark mode | e2e only | done in e2e (not run in unit tests, as in Go) |
-| REL-045 sample job | e2e status chart (no unit test; as in Go) | partial: timing of the 5 s loop not asserted |
+| REL-045 sample job | `admin::tests::the_sample_job_reads_the_counters_every_five_seconds_until_told_to_stop`, e2e status chart | done: tokio's paused clock, so no wall-clock wait: nothing before 5 s, one reading at 5 s, none made up after a stall, none after stop |
 | REL-046 expiry job | `registry::registrations_expire` | done |
 | REL-047 sweep, limiter | `admin::tests::sessions_expire`, `login_and_rate_limit` | done |
-| REL-048 graceful stop | `cli::it_stops_within_five_seconds_of_sigterm` | done on Unix |
+| REL-048 graceful stop | `cli::it_stops_within_five_seconds_of_sigterm` | done on Unix; Windows signals handled, not tested (see REL-001) |
 | REL-049 image and compose | `scripts/docker-admin-check.sh` (CI `image` job) | not run locally (see below) |
 | REL-050 example config | `config::the_example_config_file_is_read_and_its_placeholder_key_refused` | done |
 | REL-051 fakeload | `examples/fakeload.rs` (built by `cargo clippy --all-targets`) | done, a Cargo example |
@@ -76,7 +76,7 @@ arm64): 9.7 MiB. CI fails the Linux job above 25 MiB.
   not against a WittyMediaServer build.
 - Speed, height, data cap and duration under load beyond the unit tests: no soak test. `fakeload` exists for it.
 - Fuzzing is property testing with fixed case counts, not hours of coverage-guided fuzzing.
-- The Go memory limit (REL-020) has no Rust counterpart.
+- The admin pages are minijinja templates rendered by the relay itself, not SDUI: the relay is a standalone server with no SDK, and its pages are not drawn by the SDK's renderer.
 
 ## Decisions
 

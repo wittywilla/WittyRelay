@@ -140,3 +140,71 @@ fn it_stops_within_five_seconds_of_sigterm() {
     };
     assert!(st.success(), "{st:?}");
 }
+
+/// Starts the relay with its admin page on and gives back the lines it writes, as they come.
+fn start_with_admin(dir: &std::path::Path) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+    use std::io::BufRead;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut c = bin(dir)
+        .env("WITTYRELAY_ADMIN", format!("127.0.0.1:{port}"))
+        .env("WITTYRELAY_HTTP", "")
+        .env("WITTYRELAY_LISTEN", "/ip4/127.0.0.1/tcp/0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = c.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    (c, rx)
+}
+
+/// REL-001: with no admin password yet, the log carries a setup token to type in, once; after
+/// `admin-password` it does not.
+#[test]
+fn it_says_the_setup_token_until_a_password_is_set() {
+    let line = |rx: &std::sync::mpsc::Receiver<String>, want: &str| -> Option<serde_json::Value> {
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(l) => {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&l)
+                        && v["msg"].as_str().is_some_and(|m| m.contains(want))
+                    {
+                        return Some(v);
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    };
+    let d = tempfile::tempdir().unwrap();
+    let (mut c, rx) = start_with_admin(d.path());
+    let v = line(&rx, "no password yet");
+    let _ = c.kill();
+    let _ = c.wait();
+    let v = v.expect("the relay never said its setup token");
+    let token = v["setup token"].as_str().unwrap();
+    assert!(token.len() >= 16 && !token.contains(' '), "{token}");
+    assert_eq!(v["or"], "wittyrelay admin-password");
+    // With a password set, there is nothing to type in.
+    assert_eq!(admin_password(d.path(), "a-long-enough-password\n"), 0);
+    let (mut c, rx) = start_with_admin(d.path());
+    assert!(line(&rx, "admin page").is_some(), "the admin page was never reported");
+    let mut told = false;
+    while let Ok(l) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        told |= l.contains("setup token");
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+    assert!(!told, "a setup token after a password was set");
+}

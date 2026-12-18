@@ -290,3 +290,28 @@ impl NetworkBehaviour for Guard {
         Poll::Pending
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REL-020: the memory limit refuses new connections once the relay's own memory is past it.
+    /// (Go capped its collector; Rust has none, so the limit is held at the door instead.)
+    #[test]
+    fn a_relay_past_its_memory_limit_takes_no_new_connections() {
+        let mut t = ConnTable::new(&Config::default());
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let now = Instant::now();
+        if process_mib() < 1.0 {
+            return; // this system will not say how much memory the relay uses
+        }
+        assert_eq!(t.admit(ip, now), Ok(()), "well inside the default limit");
+        Arc::get_mut(&mut t).unwrap().memory_max = 1;
+        assert_eq!(t.admit(ip, now), Err("the relay is at its memory limit"));
+        Arc::get_mut(&mut t).unwrap().memory_max = 0;
+        assert_eq!(t.admit(ip, now), Ok(()), "0 is no limit");
+        // The page and the metrics say how much it uses and what the limit is.
+        let (u, _) = t.use_now();
+        assert!(u.memory_mib >= 1.0 && u.memory_max == 0);
+    }
+}
