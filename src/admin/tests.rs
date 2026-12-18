@@ -954,15 +954,22 @@ async fn the_health_page_says_what_the_relay_checks() {
         assert!(page.contains(want), "the health page lacks {want:?}");
     }
     // A warning in the last hour is counted and listed, and one older than that is not.
-    hz.log.warn("a peer misbehaved", &[("reason", "too many streams")]);
+    hz.log
+        .warn("a peer misbehaved", &[("reason", "too many streams")]);
     let page = hz.get("/health", &tok).await.text_body();
-    assert!(page.contains("1 warning or error in the last hour"), "{page}");
+    assert!(
+        page.contains("1 warning or error in the last hour"),
+        "{page}"
+    );
     assert!(page.contains("a peer misbehaved"));
     hz.add(Duration::from_secs(2 * 3600));
     let res = hz.login(PASSWORD).await;
     let (tok, _) = hz.session(&res);
     let page = hz.get("/health", &tok).await.text_body();
-    assert!(page.contains("No warnings in the last hour"), "an old warning is not this hour's");
+    assert!(
+        page.contains("No warnings in the last hour"),
+        "an old warning is not this hour's"
+    );
     // Nothing secret is on it.
     assert!(!page.contains(SECRET_KEY) && !page.contains(SECRET_METRICS));
 }

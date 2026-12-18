@@ -142,7 +142,9 @@ fn it_stops_within_five_seconds_of_sigterm() {
 }
 
 /// Starts the relay with its admin page on and gives back the lines it writes, as they come.
-fn start_with_admin(dir: &std::path::Path) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+fn start_with_admin(
+    dir: &std::path::Path,
+) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
     use std::io::BufRead;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -199,7 +201,10 @@ fn it_says_the_setup_token_until_a_password_is_set() {
     // With a password set, there is nothing to type in.
     assert_eq!(admin_password(d.path(), "a-long-enough-password\n"), 0);
     let (mut c, rx) = start_with_admin(d.path());
-    assert!(line(&rx, "admin page").is_some(), "the admin page was never reported");
+    assert!(
+        line(&rx, "admin page").is_some(),
+        "the admin page was never reported"
+    );
     let mut told = false;
     while let Ok(l) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
         told |= l.contains("setup token");
