@@ -6,7 +6,7 @@
 # cross-compiled for each platform buildx asks for (amd64, arm64) with zig as
 # the linker, so no emulation is needed.
 
-FROM --platform=$BUILDPLATFORM rust:1.95-alpine AS build
+FROM --platform=$BUILDPLATFORM rust:1.96-alpine AS build
 ARG TARGETARCH
 ARG VERSION=0.3.0
 RUN apk add --no-cache musl-dev zig cmake make perl \
