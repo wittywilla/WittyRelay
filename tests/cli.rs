@@ -12,6 +12,10 @@ fn bin(dir: &std::path::Path) -> Command {
         .env("WITTYRELAY_CONFIG", "")
         .env("WITTYRELAY_ACCESS", "open")
         .stdin(Stdio::null());
+    // Windows sockets need the system folder's name, which env_clear took.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", root);
+    }
     c
 }
 
