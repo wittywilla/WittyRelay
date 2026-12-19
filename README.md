@@ -116,7 +116,7 @@ or from the command line (this also resets a forgotten one):
 docker compose exec -T wittyrelay wittyrelay admin-password <<< 'a long new password'
 ```
 
-Settings saved there go to the configuration file and apply at the next restart; one set in the environment shows read-only. Everything about it, every endpoint, and its security: [docs/ADMIN.md](docs/ADMIN.md).
+Settings saved there go to the configuration file and apply at once to new circuits (open ones keep theirs); ports and addresses wait for a restart; one set in the environment shows read-only. Everything about it, every endpoint, and its security: [docs/ADMIN.md](docs/ADMIN.md).
 
 <p>
   <img src="docs/images/admin-settings-dark.png" alt="Settings, in the dark look" width="68%">

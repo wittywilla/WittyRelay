@@ -51,6 +51,7 @@ use crate::circuit::{
 };
 
 /// Configuration for the relay [`Behaviour`].
+#[derive(Debug)]
 pub struct Limits {
     max_reservations: AtomicUsize,
     max_circuits: AtomicUsize,

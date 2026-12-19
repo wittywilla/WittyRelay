@@ -29,5 +29,5 @@ pub(crate) mod proto {
     };
 }
 
-pub use behaviour::{Behaviour, CircuitId, Config, Event, Status, StatusCode};
+pub use behaviour::{Behaviour, CircuitId, Config, Event, Limits, Status, StatusCode};
 pub use protocol::{HOP_PROTOCOL_NAME, STOP_PROTOCOL_NAME};

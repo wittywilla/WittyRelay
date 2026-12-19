@@ -68,7 +68,7 @@ The password is kept as an **argon2id** hash (19 MiB, 2 passes, a random salt) i
 Settings are saved to the configuration file: the one named by `WITTYRELAY_CONFIG`, or `/config/wittyrelay.json` if it's there, or else `wittyrelay.json` in the data volume (made on the first save). Only the settings on the page are written; everything else in the file stays as it was. The file is written whole and renamed into place, readable only by the relay's user.
 
 - **The environment wins.** A setting also set as an environment variable (say `WITTYRELAY_KBPS`) shows on the page, read-only, with the variable's name. Change it where it's set.
-- **Limits apply at the next restart** (`docker compose restart wittyrelay`). Servers are told the limits when they register, and a relay that changed them under a server's feet would break that promise. The page says when a restart is waiting.
+- **Limits apply at once, to new circuits.** Saving on the page (or `kill -HUP` on Unix after editing the file) changes the speeds, height, data cap, duration, registration allowance and the access lists in the running relay. A circuit already open keeps the limits it started with; the next one gets the new. Servers are told the limits when they register, so they hear the change at their next renewal. Ports and addresses still need a restart, and the page says when one is waiting.
 - **The log level applies at once.**
 - A value the relay wouldn't start with (a speed under 100 kbit/s, no servers) is refused with the reason, and nothing is saved.
 - If the file can't be written (mounted read-only), the page says so.

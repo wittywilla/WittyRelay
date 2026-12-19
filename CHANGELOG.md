@@ -4,6 +4,10 @@
 
 ### New
 
+- **No idle wakeups.** The two 5-second timers are gone: the sampler runs only while a circuit is open and registrations are dropped at their own deadline. `wittyrelay_timer_wakeups_total` counts wakeups and is 0 while idle.
+- **Limits apply at once, to new circuits.** Saving the settings page, or SIGHUP, changes speeds, caps, durations, allowances and access lists in the running relay; open circuits keep theirs.
+- **Use per server, and Stop serving.** The status page shows circuits and bytes for each server and can stop and resume serving one; the list survives a restart.
+
 - **A busy answer says when to come back** (#15): `retryAfterSec` in the registration answer, the time until
   that address's or server's oldest registration leaves the one-minute window. Servers from 0.9.0-alpha wait that
   long rather than a fixed minute; older servers ignore it. The default per-server allowance stays at 10 a minute:

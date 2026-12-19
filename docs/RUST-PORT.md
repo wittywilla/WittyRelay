@@ -67,6 +67,12 @@ client, `tests/cli.rs` on the built binary), and `e2e/` (Playwright) for the adm
 Idle RSS of the release build (`scripts/idle-memory.sh`: admin page on, no peers, 5 s after ready, macOS
 arm64): 9.7 MiB. CI fails the Linux job above 25 MiB.
 
+## Beyond Go
+
+- **Zero idle wakeups.** Go ticked every 5 seconds in two places. Here nothing is armed while nothing is open: the bandwidth sampler runs only while a circuit is open (a circuit opening wakes it), and registrations are dropped at their own deadline, which is when the next one is due, not on a tick. `wittyrelay_timer_wakeups_total` counts each wakeup, and `scripts/idle-memory.sh` fails if it is not 0 after 10 idle seconds, or if the process switches context more than a handful of times (Linux). Tests: `service::tests::an_idle_relay_wakes_for_nothing`, `a_registration_is_dropped_at_its_deadline_and_then_nothing_runs`, `a_renewal_moves_the_deadline`, `bandwidth_is_read_only_while_a_circuit_is_open`, `admin::tests::the_sampler_sleeps_with_nothing_open`, `a_page_takes_a_reading_when_the_last_is_old` (all on tokio's paused clock, so the count is exact).
+- **Limits change without a restart.** The settings page (and SIGHUP) apply speeds, height, data cap, duration, allowances and access lists to the running relay. New circuits get the new limits, open ones keep theirs. Tests: `circuit::pace::tests::new_speeds_reach_streams_made_after_not_those_open`, `registry::tests::new_limits_and_keys_apply_to_the_next_registration`, `tests/relay.rs` `limits_change_without_a_restart`, `admin::tests::a_change_made_by_hand_waits_for_a_reload`. Ports and addresses still need a restart.
+- **Use per server, and a block button.** The status page lists, for each registered server, the circuits open and the bytes carried (and why it was last refused), under an anonymous per-run ID. Stop serving ends that server's circuits at once and refuses its registrations; Serve again undoes it. The list is kept in `blocked.json` in the data directory. Tests: `registry::tests::a_blocked_server_is_dropped_refused_and_counted_out`, `tests/relay.rs` `usage_is_kept_per_server_and_one_can_be_stopped`, `admin::tests::a_server_is_stopped_and_served_again_from_the_page`.
+
 ## Not proven
 
 - Docker image build, `scripts/docker-admin-check.sh`, and the multi-arch build: no Docker daemon was used in
