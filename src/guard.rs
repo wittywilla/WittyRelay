@@ -90,8 +90,7 @@ impl ConnTable {
     pub fn apply(&self, cfg: &Config) {
         let budget = cfg.conn_budget();
         self.budget.store(budget, Relaxed);
-        self.transient
-            .store(std::cmp::max(64, budget / 4), Relaxed);
+        self.transient.store(std::cmp::max(64, budget / 4), Relaxed);
         self.per_address.store(cfg.per_address(), Relaxed);
         self.memory_max.store(cfg.limits.memory_mib, Relaxed);
     }

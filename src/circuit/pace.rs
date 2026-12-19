@@ -238,13 +238,23 @@ mod tests {
         p.set(1600, 4000);
         let after = p.pace((), used);
         let rate = |s: &Paced<()>| s.own.as_ref().map(|b| b.rate);
-        assert_eq!(rate(&before), Some(100_000.0), "a stream open keeps its speed");
+        assert_eq!(
+            rate(&before),
+            Some(100_000.0),
+            "a stream open keeps its speed"
+        );
         assert_eq!(rate(&after), Some(200_000.0));
         assert!(before.shared.is_none() && after.shared.is_some());
         let shared = after.shared.clone().unwrap();
         p.set(1600, 4000);
         assert!(
-            Arc::ptr_eq(&shared, p.pace((), m.usage.of(&libp2p::PeerId::random())).shared.as_ref().unwrap()),
+            Arc::ptr_eq(
+                &shared,
+                p.pace((), m.usage.of(&libp2p::PeerId::random()))
+                    .shared
+                    .as_ref()
+                    .unwrap()
+            ),
             "a reload that leaves the total alone keeps its bucket"
         );
     }

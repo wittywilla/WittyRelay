@@ -520,7 +520,11 @@ impl Core {
         write_blocked(&self.cfg().data_dir, &self.registry.blocked())
             .map_err(|e| format!("the list of blocked servers can't be kept: {e}"))?;
         self.log.info(
-            if block { "server blocked" } else { "server unblocked" },
+            if block {
+                "server blocked"
+            } else {
+                "server unblocked"
+            },
             &[("server", &short(&peer.to_string()))],
         );
         Ok(())
@@ -532,10 +536,7 @@ impl Core {
         let base: Vec<Multiaddr> = if cfg.announce.is_empty() {
             self.listen.lock().unwrap().clone()
         } else {
-            cfg.announce
-                .iter()
-                .filter_map(|a| a.parse().ok())
-                .collect()
+            cfg.announce.iter().filter_map(|a| a.parse().ok()).collect()
         };
         base.into_iter()
             .filter(|a| !ip_of(a).is_some_and(|ip| ip.is_loopback()))
@@ -874,7 +875,11 @@ mod tests {
         assert_eq!(r.wakeups(), 0, "woke before the registration ran out");
         r.pass(2).await;
         assert_eq!(r.wakeups(), 1, "one wakeup, at the deadline");
-        assert_eq!(r.m.servers.load(Relaxed), 0, "the expired server is still counted");
+        assert_eq!(
+            r.m.servers.load(Relaxed),
+            0,
+            "the expired server is still counted"
+        );
         for _ in 0..24 {
             r.pass(3600).await;
         }
@@ -920,7 +925,11 @@ mod tests {
         assert_eq!(r.wakeups(), 2);
         r.m.circuits.store(0, Relaxed);
         r.pass(5).await;
-        assert_eq!(r.wakeups(), 3, "the reading that finds none open is the last");
+        assert_eq!(
+            r.wakeups(),
+            3,
+            "the reading that finds none open is the last"
+        );
         assert_eq!(r.bw.bps.load(Relaxed), 0, "no circuit open, no bandwidth");
         for _ in 0..24 {
             r.pass(3600).await;

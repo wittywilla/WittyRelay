@@ -212,7 +212,8 @@ impl Server {
         let snap = self.src.snapshot();
         self.hist
             .add(self.now(), snap.bytes_total, snap.circuits_total);
-        self.open.store(snap.circuits, std::sync::atomic::Ordering::Relaxed);
+        self.open
+            .store(snap.circuits, std::sync::atomic::Ordering::Relaxed);
         snap.circuits
     }
 

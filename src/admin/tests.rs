@@ -726,7 +726,10 @@ async fn a_change_made_by_hand_waits_for_a_reload() {
     // What the main program does on SIGHUP.
     hz.s.set_running(by_hand);
     let page = hz.get("/settings", &tok).await.text_body();
-    assert!(!page.contains("SIGHUP"), "the notice stayed after the reload");
+    assert!(
+        !page.contains("SIGHUP"),
+        "the notice stayed after the reload"
+    );
 }
 
 #[tokio::test]
@@ -1193,7 +1196,11 @@ async fn the_sampler_sleeps_with_nothing_open() {
 
     src.open_circuit(false);
     pass(5).await;
-    assert_eq!(src.reads(), 5, "the reading that sees none open is the last");
+    assert_eq!(
+        src.reads(),
+        5,
+        "the reading that sees none open is the last"
+    );
     for _ in 0..6 {
         pass(600).await;
     }
@@ -1231,7 +1238,9 @@ async fn a_server_is_stopped_and_served_again_from_the_page() {
     };
     let page = hz.get("/status", &tok).await.text_body();
     assert!(
-        page.contains("srv-1c9e4a") && page.contains("Stop serving") && page.contains("Circuits now"),
+        page.contains("srv-1c9e4a")
+            && page.contains("Stop serving")
+            && page.contains("Circuits now"),
         "the table of servers shows use and a button"
     );
     let res = hz.do_(post("/servers/block", "srv-1c9e4a")).await;
@@ -1249,7 +1258,10 @@ async fn a_server_is_stopped_and_served_again_from_the_page() {
             && v.registered.iter().all(|r| r.id != "srv-1c9e4a"),
         "{v:?}"
     );
-    let page = hz.get("/status?server=stopped-srv-1c9e4a", &tok).await.text_body();
+    let page = hz
+        .get("/status?server=stopped-srv-1c9e4a", &tok)
+        .await
+        .text_body();
     assert!(page.contains("Stopped serving srv-1c9e4a") && page.contains("Serve again"));
     let res = hz.do_(post("/servers/unblock", "srv-1c9e4a")).await;
     assert_eq!(res.status, 303, "{}", res.text_body());

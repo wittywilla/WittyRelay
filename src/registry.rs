@@ -138,7 +138,10 @@ impl Registry {
             return busy(after);
         }
         if self.blocked.lock().unwrap().contains(&server) {
-            return refuse("blocked", "This relay's operator has stopped serving this server.");
+            return refuse(
+                "blocked",
+                "This relay's operator has stopped serving this server.",
+            );
         }
         if req.v != 1 {
             return refuse("bad", "This relay speaks version 1 of the registration.");
@@ -227,7 +230,8 @@ impl Registry {
     /// from now on; servers already registered stay until they expire.
     pub fn apply(&self, cfg: &Config) {
         *self.lim.write().unwrap() = RegistryLimits::of(cfg);
-        self.tries.set_limit(cfg.limits.register_per_minute as usize);
+        self.tries
+            .set_limit(cfg.limits.register_per_minute as usize);
     }
 
     /// Stops serving `server`: it is dropped now, refused when it registers
@@ -446,7 +450,8 @@ impl Window {
     }
 
     pub fn set_limit(&self, limit: usize) {
-        self.limit.store(limit, std::sync::atomic::Ordering::Relaxed);
+        self.limit
+            .store(limit, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn allow(&self, key: &str) -> bool {
@@ -717,7 +722,10 @@ mod tests {
         cfg.limits.servers = 1;
         let reg = Registry::with_clock(&cfg, Arc::new(Metrics::new()), clock);
         let (a, b) = (id(2), id(3));
-        assert!(reg.register(a, ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+        assert!(
+            reg.register(a, ip("203.0.113.9"), &req(TEST_KEY, vec![]))
+                .ok_()
+        );
         let res = reg.register(b, ip("203.0.113.10"), &req(TEST_KEY, vec![]));
         assert!(!res.ok && res.reason == "full", "{res:?}");
         let mut next = cfg.clone();
@@ -744,7 +752,10 @@ mod tests {
         let m = Arc::new(Metrics::new());
         let reg = Registry::with_clock(&test_config(), m.clone(), clock);
         let (s, d) = (id(2), id(3));
-        assert!(reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![d.to_string()])).ok_());
+        assert!(
+            reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![d.to_string()]))
+                .ok_()
+        );
         let used = m.usage.of(&s);
         assert!(reg.block(s));
         assert!(
@@ -757,7 +768,10 @@ mod tests {
         assert_eq!(m.servers.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(reg.unblock(&s) && reg.blocked().is_empty());
         assert!(!used.blocked.load(std::sync::atomic::Ordering::Relaxed));
-        assert!(reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+        assert!(
+            reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![]))
+                .ok_()
+        );
     }
 
     #[test]
@@ -765,13 +779,26 @@ mod tests {
         let (clock, t) = moving_clock();
         let m = Arc::new(Metrics::new());
         let reg = Registry::with_clock(&test_config(), m.clone(), clock);
-        assert_eq!(reg.next_expiry(), None, "nobody registered: nothing to wait for");
+        assert_eq!(
+            reg.next_expiry(),
+            None,
+            "nobody registered: nothing to wait for"
+        );
         let start = *t.lock().unwrap();
-        assert!(reg.register(id(2), ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+        assert!(
+            reg.register(id(2), ip("203.0.113.9"), &req(TEST_KEY, vec![]))
+                .ok_()
+        );
         *t.lock().unwrap() += Duration::from_secs(60);
-        assert!(reg.register(id(3), ip("203.0.113.10"), &req(TEST_KEY, vec![])).ok_());
+        assert!(
+            reg.register(id(3), ip("203.0.113.10"), &req(TEST_KEY, vec![]))
+                .ok_()
+        );
         assert_eq!(reg.next_expiry(), Some(start + Duration::from_secs(900)));
-        m.usage.of(&id(2)).bytes.store(5, std::sync::atomic::Ordering::Relaxed);
+        m.usage
+            .of(&id(2))
+            .bytes
+            .store(5, std::sync::atomic::Ordering::Relaxed);
         *t.lock().unwrap() += Duration::from_secs(14 * 60 + 30);
         assert_eq!(reg.count(), 1);
         assert!(

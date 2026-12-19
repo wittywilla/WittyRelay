@@ -498,7 +498,11 @@ async fn limits_change_without_a_restart() {
     let r = start_relay(cfg.clone()).await;
     let (srv, dev1, dev2, other) = (node(2), node(3), node(4), node(5));
     srv.serve_echo();
-    assert!(srv.register(&r, &req(TEST_KEY, &[dev1.id, dev2.id])).await.ok);
+    assert!(
+        srv.register(&r, &req(TEST_KEY, &[dev1.id, dev2.id]))
+            .await
+            .ok
+    );
     srv.reserve(&r).await.unwrap();
     // Circuit one is open and in use.
     let mut s1 = dev1
@@ -587,13 +591,16 @@ async fn usage_is_kept_per_server_and_one_can_be_stopped() {
     r.core.block(&anon, true).unwrap();
     let snap = r.snapshot();
     assert!(
-        snap.registered.len() == 1 && snap.registered[0].id == other_anon && snap.blocked == [anon.clone()],
+        snap.registered.len() == 1
+            && snap.registered[0].id == other_anon
+            && snap.blocked == [anon.clone()],
         "{snap:?}"
     );
     // Its open circuit ends at the next write.
     let ended = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if s1.write_all(&[1u8; 64]).await.is_err() || s1.read(&mut buf).await.unwrap_or(0) == 0 {
+            if s1.write_all(&[1u8; 64]).await.is_err() || s1.read(&mut buf).await.unwrap_or(0) == 0
+            {
                 return;
             }
         }
@@ -617,7 +624,10 @@ async fn usage_is_kept_per_server_and_one_can_be_stopped() {
     let a = node(2);
     let dev = node(4);
     let res = a.register(&r2, &req(TEST_KEY, &[dev.id])).await;
-    assert!(!res.ok && res.reason == "blocked", "after a restart: {res:?}");
+    assert!(
+        !res.ok && res.reason == "blocked",
+        "after a restart: {res:?}"
+    );
     let id = r2.snapshot().blocked[0].clone();
     r2.core.block(&id, false).unwrap();
     assert!(a.register(&r2, &req(TEST_KEY, &[dev.id])).await.ok);
