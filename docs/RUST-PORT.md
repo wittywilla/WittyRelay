@@ -91,7 +91,7 @@ arm64): 9.7 MiB. CI fails the Linux job above 25 MiB.
 - **Static musl in Docker with cargo-zigbuild**, so both architectures cross-compile without emulation.
 - **Style lints allowed** (`type_complexity`, `result_large_err`, `field_reassign_with_default`,
   `nonminimal_bool`): the forked code and the config struct trip them and changing either buys nothing.
-- **`panic = "abort"`, `opt-level = "s"`, LTO, strip**: small binary, low memory.
+- **`panic = "abort"`, LTO, strip**: small binary, low memory.
 - **Admin templates** are minijinja files embedded with `include_str!`; no build step, as before.
 - The version is 0.3.0 (the Go relay printed 0.2.0).
 
