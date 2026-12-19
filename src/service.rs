@@ -465,7 +465,7 @@ impl Core {
         next.metrics_token = new.metrics_token.clone();
         next.log_level = new.log_level.clone();
         next.check()?;
-        let l = &next.limits;
+        let l = next.limits.clone();
         self.registry.apply(&next);
         self.table.apply(&next);
         self.pacer.set(l.kbps, l.total_kbps);
