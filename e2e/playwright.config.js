@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The admin page over a made-up relay: `go run ./internal/admin/uidemo`,
+// The admin page over a made-up relay: `cargo run --example uidemo`,
 // started fresh (no password yet) for each run.
 import { defineConfig, devices } from '@playwright/test'
 import { mkdtempSync } from 'node:fs'
@@ -18,7 +18,7 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${port}`, trace: 'retain-on-failure' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: `go run ./internal/admin/uidemo -listen 127.0.0.1:${port} -dir "${dir}"`,
+    command: `cargo run --locked --example uidemo -- --listen 127.0.0.1:${port} --dir "${dir}"`,
     cwd: '..',
     url: `http://localhost:${port}/setup`,
     timeout: 120_000,
