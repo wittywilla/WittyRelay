@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::config::Config;
 use crate::health::{ConnUse, NetworkUse};
 use crate::protocol::{Health, Offer};
-use crate::snapshot::{Registered, Snapshot};
+use crate::snapshot::{Refusal, Registered, Snapshot};
 use crate::util::{Clock, since, system_clock};
 
 use super::Source;
@@ -28,6 +28,7 @@ pub struct Fake {
     pub offer: Offer,
     pub refused: BTreeMap<String, i64>,
     pub now: Clock,
+    blocked: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -57,11 +58,29 @@ impl Fake {
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
             now,
+            blocked: Mutex::new(vec![]),
         }
     }
 }
 
 impl Source for Fake {
+    fn block(&self, id: &str, block: bool) -> Result<(), String> {
+        let mut b = self.blocked.lock().unwrap();
+        if block {
+            if !id.starts_with("srv-") || b.iter().any(|x| x == id) {
+                return Err("no such server".into());
+            }
+            b.push(id.into());
+        } else {
+            let before = b.len();
+            b.retain(|x| x != id);
+            if b.len() == before {
+                return Err("no such server".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Moves the numbers on as time passes: about 18 Mbit/s, rising and
     /// falling, and a device connection every few seconds.
     fn snapshot(&self) -> Snapshot {
@@ -82,18 +101,26 @@ impl Source for Fake {
         st.bytes += bps / 8.0 * dt;
         st.opened += (dt / 4.0) as i64;
         let m = |s: u64| now + Duration::from_secs(s * 60);
-        let reg = [
-            ("srv-1c9e4a", 6, 12),
-            ("srv-4f02d7", 3, 9),
-            ("srv-8a6b31", 11, 14),
-            ("srv-c27e90", 2, 11),
-            ("srv-e5d418", 4, 13),
+        let blocked = self.blocked.lock().unwrap().clone();
+        let reg: Vec<Registered> = [
+            ("srv-1c9e4a", 6, 12, 2, 96),
+            ("srv-4f02d7", 3, 9, 1, 41),
+            ("srv-8a6b31", 11, 14, 3, 212),
+            ("srv-c27e90", 2, 11, 0, 3),
+            ("srv-e5d418", 4, 13, 1, 58),
         ]
         .into_iter()
-        .map(|(id, devices, mins)| Registered {
+        .filter(|(id, ..)| !blocked.iter().any(|b| b == id))
+        .map(|(id, devices, mins, circuits, gib)| Registered {
             id: id.into(),
             devices,
             until: m(mins),
+            bytes: gib << 30,
+            circuits,
+            last_refusal: (id == "srv-c27e90").then(|| Refusal {
+                reason: "connect".into(),
+                at: now - Duration::from_secs(14 * 60),
+            }),
         })
         .collect();
         let id = "12D3KooWRe1ayFakeDataForScreenshotsOnly7rX2mQ9vB4nT8kLp";
@@ -116,6 +143,7 @@ impl Source for Fake {
             registrations: 9120,
             refused: self.refused.clone(),
             registered: reg,
+            blocked,
             health: Health {
                 state: "ok".into(),
                 load: 40,

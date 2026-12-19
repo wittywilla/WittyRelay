@@ -236,6 +236,7 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
             Err(e) => log.error("health and metrics stopped", &[("err", &e.to_string())]),
         }
     }
+    let mut admin_page: Option<Arc<admin::Server>> = None;
     if !cfg.admin.listen.is_empty() {
         let (path, _) = config::config_path();
         let opts = admin::Options::new(cfg.clone(), path, cfg.data_dir.clone(), log.clone());
@@ -247,6 +248,7 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
             }
         };
         tasks.push(tokio::spawn(a.clone().run(stop.clone())));
+        admin_page = Some(a.clone());
         match httpd::bind(&cfg.admin.listen).await {
             Ok(l) => tasks.push(tokio::spawn(httpd::serve(
                 l,
@@ -268,7 +270,24 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
     } else {
         log.info("admin page off; set WITTYRELAY_ADMIN to turn it on", &[]);
     }
-    wait_for_signal().await;
+    // SIGHUP (Unix) reads the configuration again: limits, keys, name and note
+    // apply to what comes next, and what is open keeps what it began with.
+    wait_for_signal(|| match config::load() {
+        Ok(c) => match relay.core.apply(&c) {
+            Ok(now) => {
+                log.set_level(Level::of(&now.log_level));
+                if let Some(a) = &admin_page {
+                    a.set_running((*now).clone());
+                }
+            }
+            Err(e) => log.error("the configuration wasn't applied", &[("err", &e)]),
+        },
+        Err((_, e)) => log.error(
+            "the configuration isn't usable; the relay keeps what it runs with",
+            &[("err", &e)],
+        ),
+    })
+    .await;
     log.info("stopping", &[]);
     // Notify wakes only tasks already waiting: ask until every one has gone.
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
@@ -283,21 +302,28 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
 }
 
 #[cfg(unix)]
-async fn wait_for_signal() {
+async fn wait_for_signal(mut reload: impl FnMut()) {
     use tokio::signal::unix::{SignalKind, signal};
-    let (Ok(mut a), Ok(mut b)) = (
+    let (Ok(mut a), Ok(mut b), Ok(mut h)) = (
         signal(SignalKind::interrupt()),
         signal(SignalKind::terminate()),
+        signal(SignalKind::hangup()),
     ) else {
         return;
     };
-    tokio::select! { _ = a.recv() => {}, _ = b.recv() => {} }
+    loop {
+        tokio::select! {
+            _ = a.recv() => return,
+            _ = b.recv() => return,
+            _ = h.recv() => reload(),
+        }
+    }
 }
 
 /// Windows has no SIGTERM: Ctrl-C, Ctrl-Break, the console window closing, and the machine logging
 /// off or shutting down all stop the relay the same careful way.
 #[cfg(windows)]
-async fn wait_for_signal() {
+async fn wait_for_signal(_reload: impl FnMut()) {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
     let (Ok(mut a), Ok(mut b), Ok(mut c), Ok(mut d), Ok(mut e)) = (
         ctrl_c(),

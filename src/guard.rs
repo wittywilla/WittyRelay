@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -51,10 +52,10 @@ struct Inner {
 /// The relay's connections, counted.
 pub struct ConnTable {
     inner: Mutex<Inner>,
-    budget: i64,
-    transient: i64,
-    per_address: i64,
-    memory_max: i64,
+    budget: AtomicI64,
+    transient: AtomicI64,
+    per_address: AtomicI64,
+    memory_max: AtomicI64,
     seq: std::sync::atomic::AtomicU64,
 }
 
@@ -72,27 +73,39 @@ pub fn process_mib() -> f64 {
 
 impl ConnTable {
     pub fn new(cfg: &Config) -> Arc<ConnTable> {
-        let budget = cfg.conn_budget();
-        Arc::new(ConnTable {
+        let t = ConnTable {
             inner: Mutex::new(Inner::default()),
-            budget,
-            transient: std::cmp::max(64, budget / 4),
-            per_address: cfg.per_address(),
-            memory_max: cfg.limits.memory_mib,
+            budget: 0.into(),
+            transient: 0.into(),
+            per_address: 0.into(),
+            memory_max: 0.into(),
             seq: 0.into(),
-        })
+        };
+        t.apply(cfg);
+        Arc::new(t)
+    }
+
+    /// Takes the connection limits of `cfg` for every connection from now on;
+    /// those open stay open.
+    pub fn apply(&self, cfg: &Config) {
+        let budget = cfg.conn_budget();
+        self.budget.store(budget, Relaxed);
+        self.transient
+            .store(std::cmp::max(64, budget / 4), Relaxed);
+        self.per_address.store(cfg.per_address(), Relaxed);
+        self.memory_max.store(cfg.limits.memory_mib, Relaxed);
     }
 
     /// Whether a new inbound connection from `ip` may start.
     fn admit(&self, ip: IpAddr, now: Instant) -> Result<(), &'static str> {
         let mut g = self.inner.lock().unwrap();
-        if g.conns.len() as i64 + g.pending.len() as i64 >= self.budget {
+        if g.conns.len() as i64 + g.pending.len() as i64 >= self.budget.load(Relaxed) {
             return Err("the relay holds as many connections as it takes");
         }
-        if g.pending.len() as i64 >= self.transient {
+        if g.pending.len() as i64 >= self.transient.load(Relaxed) {
             return Err("too many connections haven't said who they are yet");
         }
-        let n = self.per_address;
+        let n = self.per_address.load(Relaxed);
         let net = conn_net_of(ip);
         if g.by_net.get(&net).copied().unwrap_or(0) >= n
             || g.by_net48.get(&net48(ip)).copied().unwrap_or(0) >= 4 * n
@@ -119,9 +132,10 @@ impl ConnTable {
             r.tokens -= 1.0;
         }
         drop(g);
-        if self.memory_max > 0 {
+        let memory_max = self.memory_max.load(Relaxed);
+        if memory_max > 0 {
             let used = process_mib();
-            if used > self.memory_max as f64 {
+            if used > memory_max as f64 {
                 return Err("the relay is at its memory limit");
             }
         }
@@ -171,10 +185,10 @@ impl ConnTable {
     pub fn use_now(&self) -> (ConnUse, PerNet) {
         let g = self.inner.lock().unwrap();
         let mut u = ConnUse {
-            budget: self.budget,
-            unidentified_max: self.transient,
+            budget: self.budget.load(Relaxed),
+            unidentified_max: self.transient.load(Relaxed),
             unidentified: g.pending.len() as i64,
-            memory_max: self.memory_max,
+            memory_max: self.memory_max.load(Relaxed),
             memory_mib: process_mib(),
             ..Default::default()
         };
@@ -299,16 +313,16 @@ mod tests {
     /// (Go capped its collector; Rust has none, so the limit is held at the door instead.)
     #[test]
     fn a_relay_past_its_memory_limit_takes_no_new_connections() {
-        let mut t = ConnTable::new(&Config::default());
+        let t = ConnTable::new(&Config::default());
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
         let now = Instant::now();
         if process_mib() < 1.0 {
             return; // this system will not say how much memory the relay uses
         }
         assert_eq!(t.admit(ip, now), Ok(()), "well inside the default limit");
-        Arc::get_mut(&mut t).unwrap().memory_max = 1;
+        t.memory_max.store(1, Relaxed);
         assert_eq!(t.admit(ip, now), Err("the relay is at its memory limit"));
-        Arc::get_mut(&mut t).unwrap().memory_max = 0;
+        t.memory_max.store(0, Relaxed);
         assert_eq!(t.admit(ip, now), Ok(()), "0 is no limit");
         // The page and the metrics say how much it uses and what the limit is.
         let (u, _) = t.use_now();

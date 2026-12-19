@@ -84,12 +84,25 @@
 
   <section class="card" aria-labelledby="reg-title">
     <h2 id="reg-title">Registered servers</h2>
-    <p class="muted small">Short IDs are made fresh each time the relay starts. They can't be traced back to a server.</p>
+    <p class="muted small">Short IDs are made fresh each time the relay starts. They can't be traced back to a server. Carried counts bytes both ways since a server first used a circuit.</p>
     <div class="table-wrap">
       <table class="table">
-        <thead><tr><th scope="col">Server</th><th scope="col" class="num">Devices listed</th><th scope="col" class="num">Renews within</th></tr></thead>
-        <tbody data-rows="registered" data-cols="id devices renews" data-empty="No servers registered right now.">
-          {% for r in d.registered %}<tr><td><code>{{ r.id }}</code></td><td class="num">{{ r.devices }}</td><td class="num">{{ r.renews }}</td></tr>{% else %}<tr><td colspan="3" class="empty">No servers registered right now.</td></tr>{% endfor %}
+        <thead><tr><th scope="col">Server</th><th scope="col" class="num">Devices listed</th><th scope="col" class="num">Circuits now</th><th scope="col" class="num">Carried</th><th scope="col" class="num">Last refusal</th><th scope="col" class="num">Renews within</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody data-rows="registered" data-cols="id devices circuits carried refusal renews" data-empty="No servers registered right now." data-action="/servers/block" data-label="Stop serving">
+          {% for r in d.registered %}<tr><td><code>{{ r.id }}</code></td><td class="num">{{ r.devices }}</td><td class="num">{{ r.circuits }}</td><td class="num">{{ r.carried }}</td><td class="num">{{ r.refusal }}</td><td class="num">{{ r.renews }}</td><td><form method="post" action="/servers/block"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn ghost small" type="submit">Stop serving<span class="visually-hidden"> {{ r.id }}</span></button></form></td></tr>{% else %}<tr><td colspan="7" class="empty">No servers registered right now.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="blocked-title">
+    <h2 id="blocked-title">Servers not served</h2>
+    <p class="muted small">A server stopped here is dropped at once, its open connections end, and it is refused when it registers again, until you serve it again. The list is kept across restarts.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Server</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody data-rows="blocked" data-cols="id" data-empty="No server is stopped." data-action="/servers/unblock" data-label="Serve again">
+          {% for r in d.blocked %}<tr><td><code>{{ r.id }}</code></td><td><form method="post" action="/servers/unblock"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn ghost small" type="submit">Serve again<span class="visually-hidden"> {{ r.id }}</span></button></form></td></tr>{% else %}<tr><td colspan="2" class="empty">No server is stopped.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>

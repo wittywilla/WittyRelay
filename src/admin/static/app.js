@@ -36,7 +36,7 @@
     if (!list.length) {
       const tr = document.createElement('tr')
       const td = document.createElement('td')
-      td.colSpan = cols.length
+      td.colSpan = cols.length + (tbody.dataset.action ? 1 : 0)
       td.className = 'empty'
       td.textContent = tbody.dataset.empty
       tr.append(td)
@@ -56,6 +56,32 @@
         }
         tr.append(td)
       })
+      if (tbody.dataset.action) {
+        const td = document.createElement('td')
+        const form = document.createElement('form')
+        form.method = 'post'
+        form.action = tbody.dataset.action
+        const hidden = (name, value) => {
+          const i = document.createElement('input')
+          i.type = 'hidden'
+          i.name = name
+          i.value = value
+          return i
+        }
+        const csrf = document.querySelector('input[name="csrf"]')
+        form.append(hidden('csrf', csrf ? csrf.value : ''), hidden('id', item.id))
+        const b = document.createElement('button')
+        b.className = 'btn ghost small'
+        b.type = 'submit'
+        b.textContent = tbody.dataset.label
+        const hide = document.createElement('span')
+        hide.className = 'visually-hidden'
+        hide.textContent = ' ' + item.id
+        b.append(hide)
+        form.append(b)
+        td.append(form)
+        tr.append(td)
+      }
       frag.append(tr)
     }
     tbody.replaceChildren(frag)

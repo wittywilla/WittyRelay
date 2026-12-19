@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -31,7 +31,7 @@ use crate::protocol::{
     RegisterRequest, RegisterResponse, read_message, write_message,
 };
 use crate::registry::{NO_IP, Registry, ip_of, net_of};
-use crate::snapshot::{Registered, Snapshot, anon_id};
+use crate::snapshot::{Refusal, Registered, Snapshot, anon_id};
 use crate::util::{since, system_clock};
 use crate::{USER_AGENT, VERSION};
 
@@ -46,6 +46,100 @@ struct Behaviour {
     identify: identify::Behaviour,
     ping: ping::Behaviour,
     stream: libp2p_stream::Behaviour,
+}
+
+fn max_circuit_duration(minutes: i64) -> Duration {
+    if minutes > 0 {
+        Duration::from_secs(minutes as u64 * 60)
+    } else {
+        Duration::from_secs(7 * 24 * 3600)
+    }
+}
+
+fn max_circuit_bytes(data_mib: i64) -> u64 {
+    if data_mib > 0 {
+        (data_mib as u64) << 20
+    } else {
+        1u64 << 50
+    }
+}
+
+/// The servers an operator stopped serving, kept as peer IDs in `blocked.json`.
+fn read_blocked(dir: &str) -> Result<Vec<PeerId>, String> {
+    match std::fs::read(Path::new(dir).join("blocked.json")) {
+        Ok(b) => {
+            let list: Vec<String> = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+            Ok(list.iter().filter_map(|s| s.parse().ok()).collect())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn write_blocked(dir: &str, list: &[PeerId]) -> Result<(), String> {
+    let mut names: Vec<String> = list.iter().map(|p| p.to_string()).collect();
+    names.sort();
+    let text = serde_json::to_string_pretty(&names).map_err(|e| e.to_string())?;
+    crate::settings::write_atomic(&Path::new(dir).join("blocked.json"), text.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+/// How often the bandwidth is read while circuits are open.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(5);
+
+/// Sleeps until `at`, or for ever without one.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The relay's housekeeping, which needs no timer while nothing is held: the
+/// bandwidth is read every few seconds only while a circuit is open, and
+/// registrations are dropped at the moment the first one runs out. With
+/// nothing registered and nothing open the task sleeps until something happens
+/// (`Metrics::wake`) and the process does no work at all.
+pub async fn upkeep(m: Arc<Metrics>, registry: Arc<Registry>, bw: Arc<Meter>) {
+    use tokio::time::Instant;
+    let mut wake = m.subscribe();
+    let mut sample_at: Option<Instant> = None;
+    loop {
+        if m.circuits.load(Relaxed) > 0 {
+            if sample_at.is_none() {
+                bw.rebase(m.bytes.load(Relaxed), registry.now());
+                sample_at = Some(Instant::now() + SAMPLE_EVERY);
+            }
+        } else if sample_at.is_none() {
+            bw.rest();
+        }
+        // Not sooner than half a second: a clock that disagrees must not spin this.
+        let expire_at = registry.next_expiry().map(|t| {
+            let left = t.duration_since(registry.now()).unwrap_or_default();
+            Instant::now() + left.max(Duration::from_millis(500))
+        });
+        tokio::select! {
+            r = wake.changed() => {
+                if r.is_err() {
+                    return;
+                }
+            }
+            _ = until(sample_at) => {
+                m.wakeups.fetch_add(1, Relaxed);
+                bw.sample(m.bytes.load(Relaxed), registry.now());
+                sample_at = if m.circuits.load(Relaxed) > 0 {
+                    Some(Instant::now() + SAMPLE_EVERY)
+                } else {
+                    bw.rest();
+                    None
+                };
+            }
+            _ = until(expire_at) => {
+                m.wakeups.fetch_add(1, Relaxed);
+                registry.count();
+            }
+        }
+    }
 }
 
 /// What a configuration allows, as servers are told it.
@@ -114,15 +208,17 @@ pub fn id_of(key: &Keypair) -> String {
 
 /// Everything the relay's parts share.
 pub struct Core {
-    pub cfg: Config,
+    cfg: RwLock<Arc<Config>>,
     pub log: Logger,
     pub id: PeerId,
     pub m: Arc<Metrics>,
     pub registry: Arc<Registry>,
     pub table: Arc<ConnTable>,
-    pub bw: Meter,
+    pub bw: Arc<Meter>,
     pub hc: HealthCache,
-    pub offer: Offer,
+    /// The parts a reload reaches into: what circuits and streams are held to.
+    circuit_limits: Arc<circuit::Limits>,
+    pacer: Pacer,
     listen: Mutex<Vec<Multiaddr>>,
     ready: AtomicBool,
     stop: Notify,
@@ -165,27 +261,22 @@ impl Relay {
         };
 
         let l = &cfg.limits;
-        let (minutes, data) = (l.minutes, l.data_mib);
-        let max_circuit_duration = if minutes > 0 {
-            Duration::from_secs(minutes as u64 * 60)
-        } else {
-            Duration::from_secs(7 * 24 * 3600)
-        };
-        let max_circuit_bytes = if data > 0 {
-            (data as u64) << 20
-        } else {
-            1u64 << 50
-        };
-        let ccfg = circuit::Config {
-            max_reservations: l.servers as usize,
-            reservation_duration: Duration::from_secs(3600),
-            max_circuits: (l.servers * l.circuits) as usize,
-            max_circuits_per_peer: l.circuits as usize,
+        let max_circuit_duration = max_circuit_duration(l.minutes);
+        let max_circuit_bytes = max_circuit_bytes(l.data_mib);
+        let circuit_limits = circuit::Limits::new(
+            l.servers as usize,
+            (l.servers * l.circuits) as usize,
+            l.circuits as usize,
             max_circuit_duration,
             max_circuit_bytes,
+        );
+        let pacer = Pacer::new(l.kbps, l.total_kbps, m.clone(), cfg.tap.clone());
+        let ccfg = circuit::Config {
+            reservation_duration: Duration::from_secs(3600),
+            limits: circuit_limits.clone(),
             acl: registry.clone(),
             metrics: m.clone(),
-            pacer: Pacer::new(l.kbps, l.total_kbps, m.clone(), cfg.tap.clone()),
+            pacer: pacer.clone(),
         };
         let mut circ = circuit::Behaviour::new(id, ccfg);
         // A relay is somewhere everyone can reach, by definition: it needs no telling.
@@ -224,15 +315,21 @@ impl Relay {
             swarm.add_external_address(addr);
         }
 
+        match read_blocked(&cfg.data_dir) {
+            Ok(list) => registry.set_blocked(list),
+            Err(e) => return Err(format!("the list of blocked servers can't be read: {e}")),
+        }
+
         let core = Arc::new(Core {
-            offer: offer_of(&cfg),
-            cfg,
+            cfg: RwLock::new(Arc::new(cfg)),
             log,
             id,
             m,
             registry,
             table,
-            bw: Meter::default(),
+            bw: Arc::new(Meter::default()),
+            circuit_limits,
+            pacer,
             hc: HealthCache::default(),
             listen: Mutex::new(vec![]),
             ready: AtomicBool::new(false),
@@ -251,10 +348,8 @@ impl Relay {
 
         let c = core.clone();
         let task = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(5));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            c.bw.sample(c.m.bytes.load(Relaxed), SystemTime::now());
-            let mut i = 0u64;
+            // Housekeeping has its own task, and timers only while something needs one.
+            let upkeep = tokio::spawn(upkeep(c.m.clone(), c.registry.clone(), c.bw.clone()));
             loop {
                 tokio::select! {
                     _ = c.stop.notified() => break,
@@ -273,28 +368,23 @@ impl Relay {
                     Some((_, mut s)) = relay_in.next() => {
                         tokio::spawn(async move { let _ = futures::AsyncWriteExt::close(&mut s).await; });
                     }
-                    _ = tick.tick() => {
-                        i += 1;
-                        c.bw.sample(c.m.bytes.load(Relaxed), SystemTime::now());
-                        if i.is_multiple_of(6) {
-                            c.registry.count();
-                        }
-                    }
                 }
             }
+            upkeep.abort();
         });
 
         let r = Relay {
             core: core.clone(),
             done: Arc::new(Mutex::new(Some(task))),
         };
-        let l = &core.cfg.limits;
+        let cfg = core.cfg();
+        let l = &cfg.limits;
         core.log.info(
             "WittyRelay started",
             &[
                 ("version", VERSION),
                 ("id", &core.id.to_string()),
-                ("access", &core.cfg.access),
+                ("access", &cfg.access),
                 ("kbps", &l.kbps.to_string()),
                 ("totalKbps", &l.total_kbps.to_string()),
                 ("maxHeight", &l.max_height.to_string()),
@@ -304,7 +394,7 @@ impl Relay {
                 ("circuits", &l.circuits.to_string()),
             ],
         );
-        if core.cfg.announce.is_empty() && !core.cfg.allow_private {
+        if cfg.announce.is_empty() && !cfg.allow_private {
             core.log.warn(
                 "no public address is set (WITTYRELAY_ANNOUNCE); servers are told what this machine finds, which behind NAT or in Docker is usually a private one",
                 &[],
@@ -354,13 +444,95 @@ impl Core {
         self.ready.load(Relaxed)
     }
 
+    /// What the relay runs with now.
+    pub fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    /// Takes the limits, access keys, name, note, registration lifetime and
+    /// metrics token of `new` while the relay runs. Circuits and registrations
+    /// already open keep what they began with; the next ones are held to the
+    /// new. Ports, addresses and the data folder need a restart and are ignored.
+    pub fn apply(&self, new: &Config) -> Result<Arc<Config>, String> {
+        new.check()?;
+        let mut next = (*self.cfg()).clone();
+        next.limits = new.limits.clone();
+        next.access = new.access.clone();
+        next.keys = new.keys.clone();
+        next.name = new.name.clone();
+        next.note = new.note.clone();
+        next.register_ttl = new.register_ttl;
+        next.metrics_token = new.metrics_token.clone();
+        next.log_level = new.log_level.clone();
+        next.check()?;
+        let l = &next.limits;
+        self.registry.apply(&next);
+        self.table.apply(&next);
+        self.pacer.set(l.kbps, l.total_kbps);
+        self.circuit_limits.set(
+            l.servers as usize,
+            (l.servers * l.circuits) as usize,
+            l.circuits as usize,
+            max_circuit_duration(l.minutes),
+            max_circuit_bytes(l.data_mib),
+        );
+        let next = Arc::new(next);
+        *self.cfg.write().unwrap() = next.clone();
+        // What servers are told was said once: it is asked for again at the next renewal.
+        *self.hc.inner.lock().unwrap() = None;
+        self.log.info(
+            "limits reloaded",
+            &[
+                ("kbps", &l.kbps.to_string()),
+                ("totalKbps", &l.total_kbps.to_string()),
+                ("servers", &l.servers.to_string()),
+                ("circuits", &l.circuits.to_string()),
+            ],
+        );
+        Ok(next)
+    }
+
+    /// Stops serving the registered server the admin page calls `anon`, or
+    /// serves a blocked one again. The list is kept in the data folder.
+    pub fn block(&self, anon: &str, block: bool) -> Result<(), String> {
+        let found = if block {
+            self.registry
+                .servers
+                .lock()
+                .unwrap()
+                .keys()
+                .find(|p| anon_id(&p.to_string()) == anon)
+                .copied()
+        } else {
+            self.registry
+                .blocked()
+                .into_iter()
+                .find(|p| anon_id(&p.to_string()) == anon)
+        };
+        let Some(peer) = found else {
+            return Err("no such server".into());
+        };
+        if block {
+            self.registry.block(peer);
+        } else {
+            self.registry.unblock(&peer);
+        }
+        write_blocked(&self.cfg().data_dir, &self.registry.blocked())
+            .map_err(|e| format!("the list of blocked servers can't be kept: {e}"))?;
+        self.log.info(
+            if block { "server blocked" } else { "server unblocked" },
+            &[("server", &short(&peer.to_string()))],
+        );
+        Ok(())
+    }
+
     pub fn addrs(&self) -> Vec<String> {
         let id = self.id.to_string();
-        let base: Vec<Multiaddr> = if self.cfg.announce.is_empty() {
+        let cfg = self.cfg();
+        let base: Vec<Multiaddr> = if cfg.announce.is_empty() {
             self.listen.lock().unwrap().clone()
         } else {
-            self.cfg
-                .announce
+            cfg.announce
                 .iter()
                 .filter_map(|a| a.parse().ok())
                 .collect()
@@ -374,7 +546,7 @@ impl Core {
     fn on_event(&self, swarm: &mut libp2p::Swarm<Behaviour>, ev: SwarmEvent<BehaviourEvent>) {
         match ev {
             SwarmEvent::NewListenAddr { address, .. } => {
-                if self.cfg.announce.is_empty() {
+                if self.cfg().announce.is_empty() {
                     swarm.add_external_address(address.clone());
                 }
                 let mut l = self.listen.lock().unwrap();
@@ -385,7 +557,7 @@ impl Core {
                 let mut l = self.listen.lock().unwrap();
                 l.retain(|a| *a != address);
                 self.ready.store(!l.is_empty(), Relaxed);
-                if self.cfg.announce.is_empty() {
+                if self.cfg().announce.is_empty() {
                     swarm.remove_external_address(&address);
                 }
             }
@@ -404,7 +576,7 @@ impl Core {
     }
 
     async fn handle_register(self: Arc<Self>, peer: PeerId, mut s: libp2p::Stream) {
-        let wait = self.cfg.register_wait.unwrap_or(REGISTER_WAIT);
+        let wait = self.cfg().register_wait.unwrap_or(REGISTER_WAIT);
         let ip = self.table.ip_of_peer(&peer).unwrap_or(NO_IP);
         let started = tokio::time::Instant::now();
         let read = tokio::time::timeout(
@@ -474,7 +646,7 @@ impl Core {
 
     pub fn health_with(&self, conns: i64) -> Health {
         health_of(
-            &self.cfg,
+            &self.cfg(),
             &HealthInputs {
                 servers: self.m.servers.load(Relaxed),
                 circuits: self.m.circuits.load(Relaxed),
@@ -487,14 +659,15 @@ impl Core {
 
     /// The offer with the relay's health now.
     pub fn current_offer(&self) -> Offer {
-        let mut o = self.offer.clone();
+        let mut o = offer_of(&self.cfg());
         o.health = Some(self.health());
         o
     }
 
     fn network_use(&self, per_conn: &HashMap<IpAddr, i64>) -> NetworkUse {
-        let l = &self.cfg.limits;
-        let n = self.cfg.per_address();
+        let cfg = self.cfg();
+        let l = &cfg.limits;
+        let n = cfg.per_address();
         let mut per_server: HashMap<IpAddr, i64> = HashMap::new();
         {
             let servers = self.registry.servers.lock().unwrap();
@@ -534,10 +707,16 @@ impl Core {
                 if now > reg.until {
                     continue;
                 }
+                let used = m.usage.get(id);
                 registered.push(Registered {
                     id: anon_id(&id.to_string()),
                     devices: reg.devices.len() as i64,
                     until: reg.until,
+                    bytes: used.as_ref().map_or(0, |u| u.bytes.load(Relaxed)),
+                    circuits: used.as_ref().map_or(0, |u| u.circuits.load(Relaxed)),
+                    last_refusal: used
+                        .and_then(|u| u.last_refusal())
+                        .map(|(reason, at)| Refusal { reason, at }),
                 });
             }
         }
@@ -550,8 +729,8 @@ impl Core {
             ready: self.ready(),
             started: m.start,
             addrs: self.addrs(),
-            port: self.cfg.port,
-            offer: self.offer.clone(),
+            port: self.cfg().port,
+            offer: offer_of(&self.cfg()),
             servers: m.servers.load(Relaxed),
             reservations: m.reservations.load(Relaxed),
             circuits: m.circuits.load(Relaxed),
@@ -560,6 +739,16 @@ impl Core {
             registrations: m.registered.load(Relaxed),
             refused: m.refusals(),
             registered,
+            blocked: {
+                let mut b: Vec<String> = self
+                    .registry
+                    .blocked()
+                    .iter()
+                    .map(|p| anon_id(&p.to_string()))
+                    .collect();
+                b.sort();
+                b
+            },
             health,
             conns,
             networks,
@@ -587,5 +776,155 @@ impl Core {
             "# HELP wittyrelay_bandwidth_bits Bandwidth now, bits a second, both ways.\n# TYPE wittyrelay_bandwidth_bits gauge\nwittyrelay_bandwidth_bits {}\n",
             self.bw.bps.load(Relaxed)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::RegisterRequest;
+    use crate::registry::testutil::*;
+    use std::sync::Mutex as M;
+
+    struct Rig {
+        m: Arc<Metrics>,
+        reg: Arc<Registry>,
+        bw: Arc<Meter>,
+        clock: Arc<M<SystemTime>>,
+        job: tokio::task::JoinHandle<()>,
+    }
+
+    /// The housekeeping task on a stopped tokio clock and a registry clock that
+    /// move together, only as the test moves them.
+    fn rig() -> Rig {
+        let clock = Arc::new(M::new(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000),
+        ));
+        let c2 = clock.clone();
+        let m = Arc::new(Metrics::new());
+        let reg = Arc::new(Registry::with_clock(
+            &test_config(),
+            m.clone(),
+            Arc::new(move || *c2.lock().unwrap()),
+        ));
+        let bw = Arc::new(Meter::default());
+        let job = tokio::spawn(upkeep(m.clone(), reg.clone(), bw.clone()));
+        Rig {
+            m,
+            reg,
+            bw,
+            clock,
+            job,
+        }
+    }
+
+    impl Rig {
+        async fn pass(&self, secs: u64) {
+            *self.clock.lock().unwrap() += Duration::from_secs(secs);
+            tokio::time::advance(Duration::from_secs(secs)).await;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+        }
+        fn wakeups(&self) -> i64 {
+            self.m.wakeups.load(Relaxed)
+        }
+    }
+
+    fn register(r: &Rig, b: u8) {
+        let res = r.reg.register(
+            id(b),
+            ip("203.0.113.9"),
+            &RegisterRequest {
+                v: 1,
+                key: TEST_KEY.into(),
+                name: String::new(),
+                devices: vec![],
+            },
+        );
+        assert!(res.ok, "{res:?}");
+    }
+
+    /// Idle means zero: nothing registered and nothing open, and a day passes
+    /// with not one timer firing.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_relay_wakes_for_nothing() {
+        let r = rig();
+        r.pass(0).await;
+        for _ in 0..24 {
+            r.pass(3600).await;
+        }
+        assert_eq!(r.wakeups(), 0, "a timer fired in a day with nothing held");
+        assert!(!r.job.is_finished());
+        let mut text = String::new();
+        r.m.write(&mut text);
+        assert!(text.contains("wittyrelay_timer_wakeups_total 0"));
+    }
+
+    /// A registration arms exactly one timer, for the moment it runs out; after
+    /// that the relay is idle again.
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_is_dropped_at_its_deadline_and_then_nothing_runs() {
+        let r = rig();
+        r.pass(0).await;
+        register(&r, 2);
+        r.pass(0).await;
+        assert_eq!(r.m.servers.load(Relaxed), 1);
+        r.pass(15 * 60 - 1).await;
+        assert_eq!(r.wakeups(), 0, "woke before the registration ran out");
+        r.pass(2).await;
+        assert_eq!(r.wakeups(), 1, "one wakeup, at the deadline");
+        assert_eq!(r.m.servers.load(Relaxed), 0, "the expired server is still counted");
+        for _ in 0..24 {
+            r.pass(3600).await;
+        }
+        assert_eq!(r.wakeups(), 1, "nothing more fired after it");
+    }
+
+    /// A renewal moves the deadline, and the earlier one passes with no wakeup.
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_moves_the_deadline() {
+        let r = rig();
+        register(&r, 2);
+        r.pass(10 * 60).await;
+        register(&r, 2);
+        r.pass(10 * 60).await;
+        assert_eq!(r.wakeups(), 0, "woke at the first registration's deadline");
+        assert_eq!(r.reg.count(), 1);
+        r.pass(6 * 60).await;
+        assert_eq!(r.wakeups(), 1);
+        assert_eq!(r.m.servers.load(Relaxed), 0);
+    }
+
+    /// The bandwidth is read every five seconds only while a circuit is open,
+    /// and reads nothing, and shows none, once the last one has closed.
+    #[tokio::test(start_paused = true)]
+    async fn bandwidth_is_read_only_while_a_circuit_is_open() {
+        let r = rig();
+        r.pass(3600).await;
+        assert_eq!(r.wakeups(), 0);
+        r.m.circuits.store(1, Relaxed);
+        r.m.wake();
+        r.pass(0).await;
+        r.pass(4).await;
+        assert_eq!(r.wakeups(), 0, "four seconds in: not yet");
+        r.m.bytes.store(625_000, Relaxed); // 5 Mbit in five seconds
+        r.pass(1).await;
+        assert_eq!(r.wakeups(), 1, "five seconds in");
+        assert_eq!(
+            r.bw.bps.load(Relaxed),
+            500_000,
+            "smoothed with the 0 before it: half of 1 Mbit/s"
+        );
+        r.pass(5).await;
+        assert_eq!(r.wakeups(), 2);
+        r.m.circuits.store(0, Relaxed);
+        r.pass(5).await;
+        assert_eq!(r.wakeups(), 3, "the reading that finds none open is the last");
+        assert_eq!(r.bw.bps.load(Relaxed), 0, "no circuit open, no bandwidth");
+        for _ in 0..24 {
+            r.pass(3600).await;
+        }
+        assert_eq!(r.wakeups(), 3, "an idle day took no readings");
     }
 }

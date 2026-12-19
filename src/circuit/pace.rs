@@ -10,7 +10,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use futures::io::{AsyncRead, AsyncWrite};
 use futures_timer::Delay;
 
 use crate::config::Tap;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, ServerUse};
 
 /// Paces writes to a rate in bytes per second. At most a quarter of a second's
 /// worth is ever saved up, so a burst stays short.
@@ -70,31 +70,58 @@ impl Bucket {
     }
 }
 
-/// What every relayed stream is paced by.
+/// What every relayed stream is paced by. The speeds can change while the
+/// relay runs: streams made from then on take them, those open keep theirs.
 #[derive(Clone)]
 pub struct Pacer {
-    kbps: i64,
-    shared: Option<Arc<Bucket>>,
+    speeds: Arc<RwLock<Speeds>>,
     metrics: Arc<Metrics>,
     tap: Tap,
+}
+
+struct Speeds {
+    kbps: i64,
+    total_kbps: i64,
+    shared: Option<Arc<Bucket>>,
 }
 
 impl Pacer {
     pub fn new(kbps: i64, total_kbps: i64, metrics: Arc<Metrics>, tap: Tap) -> Pacer {
         Pacer {
-            kbps,
-            shared: Bucket::new(total_kbps),
+            speeds: Arc::new(RwLock::new(Speeds {
+                kbps,
+                total_kbps,
+                shared: Bucket::new(total_kbps),
+            })),
             metrics,
             tap,
         }
     }
 
-    pub fn pace<S>(&self, s: S) -> Paced<S> {
+    /// Sets the speeds new streams get. The total is a new bucket only when it
+    /// changed, so a reload that leaves it alone doesn't refill the one in use.
+    pub fn set(&self, kbps: i64, total_kbps: i64) {
+        let mut s = self.speeds.write().unwrap();
+        s.kbps = kbps;
+        if s.total_kbps != total_kbps {
+            s.total_kbps = total_kbps;
+            s.shared = Bucket::new(total_kbps);
+        }
+    }
+
+    pub fn usage_of(&self, server: &libp2p::PeerId) -> Arc<ServerUse> {
+        self.metrics.usage.of(server)
+    }
+
+    /// Paces `s`, and counts what it carries for `server` too.
+    pub fn pace<S>(&self, s: S, server: Arc<ServerUse>) -> Paced<S> {
+        let sp = self.speeds.read().unwrap();
         Paced {
             inner: s,
-            own: Bucket::new(self.kbps),
-            shared: self.shared.clone(),
+            own: Bucket::new(sp.kbps),
+            shared: sp.shared.clone(),
             metrics: self.metrics.clone(),
+            server,
             tap: self.tap.clone(),
             wait: None,
             paid: None,
@@ -110,6 +137,7 @@ pub struct Paced<S> {
     own: Option<Arc<Bucket>>,
     shared: Option<Arc<Bucket>>,
     metrics: Arc<Metrics>,
+    server: Arc<ServerUse>,
     tap: Tap,
     wait: Option<Delay>,
     /// Bytes already paid for and waited for.
@@ -136,6 +164,12 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
         if buf.is_empty() {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
         }
+        if this.server.blocked.load(Relaxed) {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "the relay stopped serving this server",
+            )));
+        }
         if this.paid.is_none() {
             let n = buf.len().min(CHUNK);
             let wait = this
@@ -159,6 +193,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
         let w = ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..n]))?;
         this.paid = None;
         this.metrics.bytes.fetch_add(w as i64, Relaxed);
+        this.server.bytes.fetch_add(w as i64, Relaxed);
         Poll::Ready(Ok(w))
     }
 
@@ -192,5 +227,25 @@ mod tests {
         let wait = b.take_at(30_000, t0);
         assert!((wait.as_secs_f64() - 0.25).abs() < 1e-6, "{wait:?}");
         assert!(Bucket::new(0).is_none());
+    }
+
+    #[test]
+    fn new_speeds_reach_streams_made_after_not_those_open() {
+        let m = Arc::new(Metrics::new());
+        let p = Pacer::new(800, 0, m.clone(), Tap::default());
+        let used = m.usage.of(&libp2p::PeerId::random());
+        let before = p.pace((), used.clone());
+        p.set(1600, 4000);
+        let after = p.pace((), used);
+        let rate = |s: &Paced<()>| s.own.as_ref().map(|b| b.rate);
+        assert_eq!(rate(&before), Some(100_000.0), "a stream open keeps its speed");
+        assert_eq!(rate(&after), Some(200_000.0));
+        assert!(before.shared.is_none() && after.shared.is_some());
+        let shared = after.shared.clone().unwrap();
+        p.set(1600, 4000);
+        assert!(
+            Arc::ptr_eq(&shared, p.pace((), m.usage.of(&libp2p::PeerId::random())).shared.as_ref().unwrap()),
+            "a reload that leaves the total alone keeps its bucket"
+        );
     }
 }

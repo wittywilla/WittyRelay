@@ -91,6 +91,16 @@ impl Meter {
         }
         *l = Some((total, now));
     }
+
+    /// Starts reading from here without counting the time since the last reading.
+    pub fn rebase(&self, total: i64, now: SystemTime) {
+        *self.last.lock().unwrap() = Some((total, now));
+    }
+
+    /// Nothing is open: no bandwidth now.
+    pub fn rest(&self) {
+        self.bps.store(0, Relaxed);
+    }
 }
 
 /// Keeps Health for a moment.

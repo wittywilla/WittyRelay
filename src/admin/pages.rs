@@ -62,7 +62,16 @@ pub struct Refusal {
 pub struct ServerRow {
     pub id: String,
     pub devices: String,
+    pub circuits: String,
+    pub carried: String,
+    pub refusal: String,
     pub renews: String,
+}
+
+/// A server the operator stopped serving.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct BlockedRow {
+    pub id: String,
 }
 
 /// One per-network limit: what it allows, the busiest network or address now,
@@ -111,6 +120,7 @@ pub struct StatusView {
     pub limits_hit: String,
     pub refused: Vec<Refusal>,
     pub registered: Vec<ServerRow>,
+    pub blocked: Vec<BlockedRow>,
 }
 
 /// What each refusal reason means to whoever runs the relay.
@@ -254,7 +264,7 @@ fn htmlr(code: u16, body: String) -> Resp {
 }
 
 impl Server {
-    fn cfg(&self) -> Config {
+    pub(crate) fn cfg(&self) -> Config {
         self.o.lock().unwrap().config.clone()
     }
     fn config_path(&self) -> std::path::PathBuf {
@@ -470,6 +480,7 @@ impl Server {
 
     pub(super) fn status_view(&self) -> StatusView {
         let snap = self.src.snapshot();
+        self.sample_if_stale();
         let rt = self.hist.rates();
         let now = self.now();
         let o = &snap.offer;
@@ -551,14 +562,40 @@ impl Server {
             v.registered.push(ServerRow {
                 id: r.id.clone(),
                 devices: num(r.devices),
+                circuits: num(r.circuits),
+                carried: fmt_bytes(r.bytes),
+                refusal: match &r.last_refusal {
+                    Some(f) => format!(
+                        "{} ({} ago)",
+                        refusal_label(&f.reason).unwrap_or(&f.reason),
+                        fmt_dur(dur_between(now, f.at))
+                    ),
+                    None => "None".into(),
+                },
                 renews: fmt_dur(dur_between(r.until, now)),
             });
         }
+        v.blocked = snap
+            .blocked
+            .iter()
+            .map(|id| BlockedRow { id: id.clone() })
+            .collect();
         v
     }
 
     pub(super) fn status_page(&self, req: &Req, c: &Signed) -> Resp {
         let mut p = Page::new("Status", "status");
+        let q = parse_form(req.query.as_bytes());
+        match form_get(&q, "server") {
+            "" => {}
+            m if m.starts_with("stopped-") => {
+                p.flash = format!("Stopped serving {}.", &m["stopped-".len()..])
+            }
+            m if m.starts_with("serving-") => {
+                p.flash = format!("Serving {} again.", &m["serving-".len()..])
+            }
+            _ => {}
+        }
         p.data = minijinja::Value::from_serialize(self.status_view());
         self.render(req, "status", 200, p, Some(&c.sess))
     }
@@ -1053,6 +1090,13 @@ impl Server {
             "admin settings saved",
             &[("path", &path.display().to_string())],
         );
+        // Limits, keys, name and note apply to what comes next; what is open keeps its own.
+        match self.src.apply(&run) {
+            Ok(now) => self.o.lock().unwrap().config = now,
+            Err(e) => self
+                .log()
+                .warn("admin settings saved but not applied", &[("err", &e)]),
+        }
         let mut saved = "1";
         let lv = Level::of(&run.log_level);
         if lv != self.log().level() {
@@ -1064,6 +1108,27 @@ impl Server {
             saved = "now";
         }
         Resp::redirect(303, &format!("/settings?saved={saved}"))
+    }
+
+    /// Stops serving a server, or serves it again: its short ID is the form's `id`.
+    pub(super) fn server_post(&self, req: &Req, c: &Signed, block: bool) -> Resp {
+        let id = form_get(&c.form, "id").trim().to_string();
+        if let Err(e) = self.src.block(&id, block) {
+            let mut p = Page::new("Status", "status");
+            p.error = e;
+            p.data = minijinja::Value::from_serialize(self.status_view());
+            return self.render(req, "status", 422, p, Some(&c.sess));
+        }
+        self.log().info(
+            if block {
+                "admin stopped serving a server"
+            } else {
+                "admin serves a server again"
+            },
+            &[("server", &id)],
+        );
+        let what = if block { "stopped" } else { "serving" };
+        Resp::redirect(303, &format!("/status?server={what}-{id}"))
     }
 
     pub(super) async fn password_post(&self, req: &Req, c: &Signed) -> Resp {

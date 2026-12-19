@@ -664,7 +664,7 @@ async fn settings() {
         ]))
         .await;
     assert!(
-        res.status == 303 && res.header("location") == "/settings?saved=1",
+        res.status == 303 && res.header("location") == "/settings?saved=now",
         "save: {} {}",
         res.status,
         res.text_body()
@@ -684,10 +684,15 @@ async fn settings() {
         Level::Debug,
         "the log level didn't change at once"
     );
-    let page = hz.get("/settings?saved=1", &tok).await.text_body();
+    assert_eq!(
+        hz.s.cfg().limits.kbps,
+        6000,
+        "a saved limit isn't what the relay runs with now"
+    );
+    let page = hz.get("/settings?saved=now", &tok).await.text_body();
     assert!(
-        page.contains("Restart the relay"),
-        "no restart notice after changing a limit"
+        page.contains("Saved and applied") && !page.contains("SIGHUP"),
+        "a limit saved from the page is applied at once, with no notice of a waiting change"
     );
     let long = "x".repeat(61);
     let bads: Vec<Vec<(&str, &str)>> = vec![
@@ -706,6 +711,22 @@ async fn settings() {
         b,
         "a refused save changed the file"
     );
+}
+
+/// A change made to the file by hand waits for SIGHUP or a restart, and the page says so.
+#[tokio::test]
+async fn a_change_made_by_hand_waits_for_a_reload() {
+    let hz = Harness::new();
+    let (tok, _) = hz.setup().await;
+    let mut by_hand: Config = serde_json::from_slice(&std::fs::read(&hz.path).unwrap()).unwrap();
+    by_hand.limits.kbps = 7000;
+    std::fs::write(&hz.path, serde_json::to_vec(&by_hand).unwrap()).unwrap();
+    let page = hz.get("/settings", &tok).await.text_body();
+    assert!(page.contains("SIGHUP"), "no notice of a change waiting");
+    // What the main program does on SIGHUP.
+    hz.s.set_running(by_hand);
+    let page = hz.get("/settings", &tok).await.text_body();
+    assert!(!page.contains("SIGHUP"), "the notice stayed after the reload");
 }
 
 #[tokio::test]
@@ -1069,4 +1090,186 @@ async fn the_sample_job_reads_the_counters_every_five_seconds_until_told_to_stop
     assert!(job.is_finished(), "told to stop, it ends");
     pass(30).await;
     assert_eq!(src.1.load(SeqCst), 4, "and reads nothing more");
+}
+
+/// A relay whose circuits come and go as a test says, and that says so.
+struct Switch {
+    inner: Fake,
+    busy: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
+    tx: tokio::sync::watch::Sender<u64>,
+}
+
+impl Switch {
+    fn new(cfg: &Config, now: Clock) -> Arc<Switch> {
+        Arc::new(Switch {
+            inner: Fake::with_clock(cfg, now),
+            busy: false.into(),
+            reads: 0.into(),
+            tx: tokio::sync::watch::channel(0).0,
+        })
+    }
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn open_circuit(&self, open: bool) {
+        self.busy.store(open, std::sync::atomic::Ordering::SeqCst);
+        if open {
+            self.tx.send_modify(|n| *n += 1);
+        }
+    }
+}
+
+impl Source for Switch {
+    fn snapshot(&self) -> crate::snapshot::Snapshot {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut s = self.inner.snapshot();
+        s.circuits = if self.busy.load(std::sync::atomic::Ordering::SeqCst) {
+            3
+        } else {
+            0
+        };
+        s
+    }
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.tx.subscribe()
+    }
+}
+
+fn bare_server(src: Arc<dyn Source>) -> (Arc<Server>, Arc<Mutex<SystemTime>>, tempfile::TempDir) {
+    let cfg = Config::default();
+    let clock = Arc::new(Mutex::new(start()));
+    let c2 = clock.clone();
+    let now: Clock = Arc::new(move || *c2.lock().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let o = Options {
+        config: cfg,
+        config_path: dir.path().join("wittyrelay.json"),
+        env: Arc::new(|_| None),
+        data_dir: dir.path().display().to_string(),
+        log: Logger::discard(Arc::new(LogRing::new(10))),
+        now,
+        load: Arc::new(|| Ok(Config::default())),
+        setup_token: SETUP_TOKEN.into(),
+    };
+    (Server::new(src, o).unwrap(), clock, dir)
+}
+
+async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// With no circuit open the sampler has no timer: an hour passes with no reading.
+/// A circuit opening starts it; the last one closing stops it again.
+#[tokio::test(start_paused = true)]
+async fn the_sampler_sleeps_with_nothing_open() {
+    let cfg = Config::default();
+    let clock0: Clock = Arc::new(start);
+    let src = Switch::new(&cfg, clock0);
+    let (s, _clock, _dir) = bare_server(src.clone());
+    assert_eq!(src.reads(), 1, "one reading as it starts");
+    let stop = Arc::new(Notify::new());
+    let job = tokio::spawn(s.clone().run(stop.clone()));
+    let pass = |secs: u64| async move {
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        settle().await;
+    };
+    for _ in 0..6 {
+        pass(600).await;
+    }
+    assert_eq!(src.reads(), 1, "an hour with nothing open took a reading");
+
+    src.open_circuit(true);
+    settle().await;
+    assert_eq!(src.reads(), 2, "a circuit opening takes a reading at once");
+    pass(4).await;
+    assert_eq!(src.reads(), 2);
+    pass(1).await;
+    assert_eq!(src.reads(), 3, "and then one every five seconds");
+    pass(5).await;
+    assert_eq!(src.reads(), 4);
+
+    src.open_circuit(false);
+    pass(5).await;
+    assert_eq!(src.reads(), 5, "the reading that sees none open is the last");
+    for _ in 0..6 {
+        pass(600).await;
+    }
+    assert_eq!(src.reads(), 5, "an hour more with nothing open took none");
+    stop.notify_one();
+    settle().await;
+    assert!(job.is_finished());
+}
+
+/// A page about to show rates takes a reading if the last is old, so a relay
+/// that has been idle shows right numbers without a timer.
+#[tokio::test]
+async fn a_page_takes_a_reading_when_the_last_is_old() {
+    let cfg = Config::default();
+    let src = Switch::new(&cfg, Arc::new(start));
+    let (s, clock, _dir) = bare_server(src.clone());
+    assert_eq!(src.reads(), 1);
+    s.sample_if_stale();
+    assert_eq!(src.reads(), 1, "the reading from a moment ago is fresh");
+    *clock.lock().unwrap() += Duration::from_secs(3600);
+    s.sample_if_stale();
+    assert_eq!(src.reads(), 2, "an hour old is stale");
+    s.sample_if_stale();
+    assert_eq!(src.reads(), 2, "and fresh again after it");
+}
+
+#[tokio::test]
+async fn a_server_is_stopped_and_served_again_from_the_page() {
+    let hz = Harness::new();
+    let (tok, csrf) = hz.setup().await;
+    let post = |path: &str, id: &str| {
+        R::post(path)
+            .cookie(COOKIE_SESSION, &tok)
+            .form(&[("csrf", &csrf), ("id", id)])
+    };
+    let page = hz.get("/status", &tok).await.text_body();
+    assert!(
+        page.contains("srv-1c9e4a") && page.contains("Stop serving") && page.contains("Circuits now"),
+        "the table of servers shows use and a button"
+    );
+    let res = hz.do_(post("/servers/block", "srv-1c9e4a")).await;
+    assert!(
+        res.status == 303 && res.header("location") == "/status?server=stopped-srv-1c9e4a",
+        "{} {}",
+        res.status,
+        res.text_body()
+    );
+    let v: StatusView = serde_json::from_slice(&hz.get("/api/status", &tok).await.body).unwrap();
+    assert!(
+        v.registered.len() == 4
+            && v.blocked.len() == 1
+            && v.blocked[0].id == "srv-1c9e4a"
+            && v.registered.iter().all(|r| r.id != "srv-1c9e4a"),
+        "{v:?}"
+    );
+    let page = hz.get("/status?server=stopped-srv-1c9e4a", &tok).await.text_body();
+    assert!(page.contains("Stopped serving srv-1c9e4a") && page.contains("Serve again"));
+    let res = hz.do_(post("/servers/unblock", "srv-1c9e4a")).await;
+    assert_eq!(res.status, 303, "{}", res.text_body());
+    let v: StatusView = serde_json::from_slice(&hz.get("/api/status", &tok).await.body).unwrap();
+    assert!(v.registered.len() == 5 && v.blocked.is_empty(), "{v:?}");
+    // An unknown server is refused, and a form without the session's token.
+    let res = hz.do_(post("/servers/unblock", "srv-000000")).await;
+    assert_eq!(res.status, 422);
+    let res = hz
+        .do_(
+            R::post("/servers/block")
+                .cookie(COOKIE_SESSION, &tok)
+                .form(&[("csrf", "wrong"), ("id", "srv-1c9e4a")]),
+        )
+        .await;
+    assert_eq!(res.status, 403);
+    // Not for anyone who isn't signed in, and only by POST.
+    let res = hz
+        .do_(R::post("/servers/block").form(&[("id", "srv-1c9e4a")]))
+        .await;
+    assert_eq!(res.status, 401);
+    assert_eq!(hz.get("/servers/block", &tok).await.status, 405);
 }

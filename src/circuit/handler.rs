@@ -60,8 +60,7 @@ const STREAM_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Config {
     pub reservation_duration: Duration,
-    pub max_circuit_duration: Duration,
-    pub max_circuit_bytes: u64,
+    pub limits: std::sync::Arc<super::behaviour::Limits>,
     pub pacer: Pacer,
 }
 
@@ -433,8 +432,8 @@ impl Handler {
             .try_push(inbound_hop::handle_inbound_request(
                 stream,
                 self.config.reservation_duration,
-                self.config.max_circuit_duration,
-                self.config.max_circuit_bytes,
+                self.config.limits.duration(),
+                self.config.limits.bytes(),
             ))
             .is_err()
         {
@@ -790,15 +789,16 @@ impl ConnectionHandler for Handler {
                         dst_stream,
                         dst_pending_data,
                     } = parts;
-                    let max_circuit_duration = self.config.max_circuit_duration;
-                    let max_circuit_bytes = self.config.max_circuit_bytes;
+                    let max_circuit_duration = self.config.limits.duration();
+                    let max_circuit_bytes = self.config.limits.bytes();
                     let pacer = self.config.pacer.clone();
+                    let server_use = self.config.pacer.usage_of(&dst_peer_id);
 
                     let circuit = async move {
                         // Every relayed connection is held to its speed, each way, and
                         // everything together to the total.
-                        let mut src_stream = pacer.pace(src_stream);
-                        let mut dst_stream = pacer.pace(dst_stream);
+                        let mut src_stream = pacer.pace(src_stream, server_use.clone());
+                        let mut dst_stream = pacer.pace(dst_stream, server_use);
                         let (result_1, result_2) = futures::future::join(
                             src_stream.write_all(&dst_pending_data),
                             dst_stream.write_all(&src_pending_data),
@@ -967,8 +967,8 @@ impl PendingConnect {
             inbound_circuit_req,
             src_peer_id,
             src_connection_id,
-            max_circuit_duration: config.max_circuit_duration,
-            max_circuit_bytes: config.max_circuit_bytes,
+            max_circuit_duration: config.limits.duration(),
+            max_circuit_bytes: config.limits.bytes(),
         }
     }
 }

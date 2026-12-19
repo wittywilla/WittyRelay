@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::*;
 use futures::{AsyncReadExt, AsyncWriteExt};
-use wittyrelay::config::Tap;
+use wittyrelay::config::{Config, Tap};
 use wittyrelay::http;
 use wittyrelay::httpd::{self, Req};
 use wittyrelay::protocol::*;
@@ -486,4 +486,140 @@ async fn the_relay_is_reachable_over_quic_too() {
     .await
     .expect("connected over QUIC");
     assert_eq!(ok, r.peer_id());
+}
+
+/// Limits change while the relay runs: the next circuit, registration and
+/// renewal obey the new ones, and a circuit already open is left alone.
+#[tokio::test]
+async fn limits_change_without_a_restart() {
+    let mut cfg = test_config();
+    cfg.limits.circuits = 1;
+    cfg.limits.servers = 1;
+    let r = start_relay(cfg.clone()).await;
+    let (srv, dev1, dev2, other) = (node(2), node(3), node(4), node(5));
+    srv.serve_echo();
+    assert!(srv.register(&r, &req(TEST_KEY, &[dev1.id, dev2.id])).await.ok);
+    srv.reserve(&r).await.unwrap();
+    // Circuit one is open and in use.
+    let mut s1 = dev1
+        .open_echo_via(&tcp_addr(&r), srv.id)
+        .await
+        .expect("the first circuit");
+    s1.write_all(b"one").await.unwrap();
+    let mut buf = [0u8; 3];
+    s1.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"one");
+    assert!(
+        dev2.through(&r, srv.id, 1024).await.is_err(),
+        "a second circuit got through a limit of one"
+    );
+    let res = other.register(&r, &req(TEST_KEY, &[])).await;
+    assert!(!res.ok && res.reason == "full", "a second server: {res:?}");
+
+    // A reload: two circuits a server, two servers, a slower speed, another key.
+    let mut next = cfg.clone();
+    next.limits.circuits = 2;
+    next.limits.servers = 2;
+    next.limits.kbps = 4000;
+    next.name = "Renamed".into();
+    next.keys = vec!["another-access-key-0123456789".into()];
+    r.core.apply(&next).expect("the new limits are taken");
+    let o = r.current_offer();
+    assert!(
+        o.kbps == 4000 && o.circuits == 2 && o.servers == 2 && o.name == "Renamed",
+        "servers are told the new limits: {o:?}"
+    );
+    dev2.through(&r, srv.id, 1024)
+        .await
+        .expect("the next circuit obeys the new limit");
+    // The circuit that was open is untouched.
+    s1.write_all(b"two").await.unwrap();
+    s1.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"two", "the open circuit was cut");
+    let res = other.register(&r, &req(TEST_KEY, &[])).await;
+    assert!(
+        !res.ok && res.reason == "key",
+        "the old key still works: {res:?}"
+    );
+    let res = other
+        .register(&r, &req("another-access-key-0123456789", &[]))
+        .await;
+    assert!(res.ok, "the new key and the new server limit: {res:?}");
+    assert!(
+        r.snapshot().servers == 2 && r.core.apply(&Config::default()).is_err(),
+        "a reload that wouldn't start is refused and changes nothing"
+    );
+    assert_eq!(r.current_offer().circuits, 2);
+}
+
+/// Two servers: what each carried and holds open is told apart, and stopping
+/// one ends its circuits and keeps it out, across a restart, and leaves the other.
+#[tokio::test]
+async fn usage_is_kept_per_server_and_one_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.data_dir = dir.path().display().to_string();
+    let r = start_relay(cfg.clone()).await;
+    let (a, b, dev) = (node(2), node(3), node(4));
+    a.serve_echo();
+    b.serve_echo();
+    for s in [&a, &b] {
+        assert!(s.register(&r, &req(TEST_KEY, &[dev.id])).await.ok);
+        s.reserve(&r).await.unwrap();
+    }
+    let mut s1 = dev.open_echo_via(&tcp_addr(&r), a.id).await.unwrap();
+    s1.write_all(&[7u8; 4000]).await.unwrap();
+    let mut buf = vec![0u8; 4000];
+    s1.read_exact(&mut buf).await.unwrap();
+    let snap = r.snapshot();
+    let (ua, ub): (Vec<_>, Vec<_>) = snap
+        .registered
+        .iter()
+        .partition(|s| s.circuits == 1 && s.bytes >= 8000);
+    assert!(
+        ua.len() == 1 && ub.len() == 1 && ub[0].circuits == 0 && ub[0].bytes == 0,
+        "one server carried the bytes and holds the circuit, the other nothing: {:?}",
+        snap.registered
+    );
+    let anon = ua[0].id.clone();
+    let other_anon = ub[0].id.clone();
+
+    r.core.block(&anon, true).unwrap();
+    let snap = r.snapshot();
+    assert!(
+        snap.registered.len() == 1 && snap.registered[0].id == other_anon && snap.blocked == [anon.clone()],
+        "{snap:?}"
+    );
+    // Its open circuit ends at the next write.
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if s1.write_all(&[1u8; 64]).await.is_err() || s1.read(&mut buf).await.unwrap_or(0) == 0 {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "a stopped server's circuit stayed open");
+    let res = a.register(&r, &req(TEST_KEY, &[dev.id])).await;
+    assert!(!res.ok && res.reason == "blocked", "{res:?}");
+    dev.through(&r, b.id, 1024)
+        .await
+        .expect("the other server is still served");
+    assert!(
+        r.core.block("srv-000000", true).is_err() && r.core.block("srv-000000", false).is_err(),
+        "an unknown server"
+    );
+    r.close().await;
+    drop((a, b, dev));
+
+    // Kept across a restart.
+    let r2 = start_relay(cfg).await;
+    let a = node(2);
+    let dev = node(4);
+    let res = a.register(&r2, &req(TEST_KEY, &[dev.id])).await;
+    assert!(!res.ok && res.reason == "blocked", "after a restart: {res:?}");
+    let id = r2.snapshot().blocked[0].clone();
+    r2.core.block(&id, false).unwrap();
+    assert!(a.register(&r2, &req(TEST_KEY, &[dev.id])).await.ok);
+    assert!(r2.snapshot().blocked.is_empty());
 }

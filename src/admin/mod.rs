@@ -48,11 +48,40 @@ const ICON: &str = include_str!("static/icon.svg");
 /// The relay as the page sees it.
 pub trait Source: Send + Sync {
     fn snapshot(&self) -> Snapshot;
+
+    /// Changes whenever something the sampler's timer depends on happens (a
+    /// circuit opens). A source that never says so is sampled only when asked.
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+
+    /// Runs with the limits, keys, name and note of `cfg` from now on; returns
+    /// what it runs with.
+    fn apply(&self, cfg: &Config) -> Result<Config, String> {
+        Ok(cfg.clone())
+    }
+
+    /// Stops serving the server shown as `id`, or serves it again.
+    fn block(&self, _id: &str, _block: bool) -> Result<(), String> {
+        Err("this relay can't stop serving a server".into())
+    }
 }
 
 impl Source for crate::service::Relay {
     fn snapshot(&self) -> Snapshot {
         crate::service::Relay::snapshot(self)
+    }
+
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.core.m.subscribe()
+    }
+
+    fn apply(&self, cfg: &Config) -> Result<Config, String> {
+        self.core.apply(cfg).map(|c| (*c).clone())
+    }
+
+    fn block(&self, id: &str, block: bool) -> Result<(), String> {
+        self.core.block(id, block)
     }
 }
 
@@ -99,6 +128,8 @@ pub struct Server {
     pub(crate) sess: Sessions,
     pub(crate) lim: Limiter,
     pub(crate) hist: History,
+    /// Circuits open at the last reading.
+    open: std::sync::atomic::AtomicI64,
     /// The setup token while there is no password; "" after.
     setup: Mutex<String>,
 }
@@ -134,6 +165,7 @@ impl Server {
             sess: Sessions::new(now.clone()),
             lim: Limiter::new(5, 30, Duration::from_secs(15 * 60), now),
             hist: History::new(120),
+            open: 0.into(),
             env,
             o: Mutex::new(o),
             setup: Mutex::new(setup),
@@ -150,6 +182,11 @@ impl Server {
     }
     pub(crate) fn now(&self) -> std::time::SystemTime {
         (self.o.lock().unwrap().now)()
+    }
+
+    /// What the relay runs with now, after a reload from outside this page.
+    pub fn set_running(&self, cfg: Config) {
+        self.o.lock().unwrap().config = cfg;
     }
 
     pub(crate) fn setup_lock(&self) -> std::sync::MutexGuard<'_, String> {
@@ -170,23 +207,60 @@ impl Server {
         g.clone()
     }
 
-    /// Reads the counters once, as `run` does every few seconds.
-    pub fn sample(&self) {
+    /// Reads the counters once, and says how many circuits were open.
+    pub fn sample(&self) -> i64 {
         let snap = self.src.snapshot();
         self.hist
             .add(self.now(), snap.bytes_total, snap.circuits_total);
+        self.open.store(snap.circuits, std::sync::atomic::Ordering::Relaxed);
+        snap.circuits
     }
 
-    /// Samples the relay's counters every few seconds until `stop`, for rates,
-    /// peaks and the bandwidth graph.
+    /// A reading for a page that is about to show rates, unless one is fresh:
+    /// with nothing open nothing else takes them.
+    pub(crate) fn sample_if_stale(&self) {
+        let fresh = self
+            .hist
+            .last_at()
+            .is_some_and(|t| crate::util::since(self.now(), t) < SAMPLE_EVERY.as_secs_f64());
+        if !fresh {
+            self.sample();
+        }
+    }
+
+    /// Samples the relay's counters every few seconds while circuits are open,
+    /// until `stop`, for rates, peaks and the bandwidth graph. With none open
+    /// it sleeps with no timer until the relay says one opened (and a page asks
+    /// for fresh numbers by itself).
     pub async fn run(self: Arc<Self>, stop: Arc<Notify>) {
-        let mut t = tokio::time::interval(SAMPLE_EVERY);
-        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        t.tick().await;
+        use tokio::time::{Instant, sleep_until};
+        let mut wake = self.src.subscribe();
+        let mut next: Option<Instant> = None;
+        let mut closed = false;
+        let mut busy = self.open.load(std::sync::atomic::Ordering::Relaxed) > 0;
         loop {
+            if busy && next.is_none() {
+                next = Some(Instant::now() + SAMPLE_EVERY);
+            }
             tokio::select! {
                 _ = stop.notified() => return,
-                _ = t.tick() => self.sample(),
+                r = wake.changed(), if !closed => {
+                    if r.is_err() {
+                        // A source that never says: only the timer and the pages sample.
+                        closed = true;
+                    } else if !busy {
+                        busy = self.sample() > 0;
+                    }
+                }
+                _ = async {
+                    match next {
+                        Some(t) => sleep_until(t).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    busy = self.sample() > 0;
+                    next = busy.then(|| Instant::now() + SAMPLE_EVERY);
+                }
             }
         }
     }
@@ -248,7 +322,7 @@ impl Server {
         let methods: &[&str] = match path {
             "/" | "/status" | "/health" | "/connect" | "/api/status" | "/favicon.ico" => &["GET"],
             "/setup" | "/login" | "/settings" => &["GET", "POST"],
-            "/logout" | "/password" => &["POST"],
+            "/logout" | "/password" | "/servers/block" | "/servers/unblock" => &["POST"],
             p if p.starts_with("/assets/") => &["GET"],
             _ => return Resp::error(404, "404 page not found"),
         };
@@ -281,6 +355,8 @@ impl Server {
                     "/settings" if post => self.settings_post(req, &c),
                     "/settings" => self.settings_page(req, &c),
                     "/password" => self.password_post(req, &c).await,
+                    "/servers/block" => self.server_post(req, &c, true),
+                    "/servers/unblock" => self.server_post(req, &c, false),
                     "/api/status" => self.api_status(),
                     _ => Resp::error(404, "404 page not found"),
                 }

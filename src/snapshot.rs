@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub registrations: i64,
     pub refused: BTreeMap<String, i64>,
     pub registered: Vec<Registered>,
+    /// Servers the operator stopped serving, by the same short IDs.
+    pub blocked: Vec<String>,
     pub health: Health,
     pub conns: ConnUse,
     pub networks: NetworkUse,
@@ -48,6 +50,18 @@ pub struct Registered {
     pub id: String,
     pub devices: i64,
     pub until: SystemTime,
+    /// Bytes carried to and from it since it first used a circuit.
+    pub bytes: i64,
+    /// Circuits open to it now.
+    pub circuits: i64,
+    pub last_refusal: Option<Refusal>,
+}
+
+/// Why someone was last refused a way to a server, and when.
+#[derive(Clone, Debug, Serialize)]
+pub struct Refusal {
+    pub reason: String,
+    pub at: SystemTime,
 }
 
 fn salt() -> &'static [u8; 32] {

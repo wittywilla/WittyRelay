@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use libp2p::multiaddr::Protocol;
@@ -27,7 +27,7 @@ pub struct Registration {
     pub until: SystemTime,
 }
 
-/// The limits a registry works to; changed only by a restart.
+/// The limits a registry works to; `Registry::apply` changes them while it runs.
 #[derive(Clone)]
 pub struct RegistryLimits {
     pub access_open: bool,
@@ -63,8 +63,9 @@ pub trait Acl: Send + Sync {
 
 pub struct Registry {
     pub servers: Mutex<HashMap<PeerId, Registration>>,
-    lim: RegistryLimits,
+    lim: RwLock<RegistryLimits>,
     tries: Window,
+    blocked: Mutex<HashSet<PeerId>>,
     now: Clock,
     m: Arc<Metrics>,
     allow_private: bool,
@@ -78,7 +79,8 @@ impl Registry {
     pub fn with_clock(cfg: &Config, m: Arc<Metrics>, now: Clock) -> Self {
         Registry {
             servers: Mutex::new(HashMap::new()),
-            lim: RegistryLimits::of(cfg),
+            lim: RwLock::new(RegistryLimits::of(cfg)),
+            blocked: Mutex::new(HashSet::new()),
             tries: Window::new(
                 cfg.limits.register_per_minute as usize,
                 Duration::from_secs(60),
@@ -100,13 +102,13 @@ impl Registry {
         (self.now)()
     }
 
-    fn key_ok(&self, k: &str) -> bool {
-        if self.lim.access_open {
+    fn key_ok(&self, lim: &RegistryLimits, k: &str) -> bool {
+        if lim.access_open {
             return true;
         }
         let h: [u8; 32] = Sha256::digest(k.as_bytes()).into();
         let mut ok = 0u8;
-        for want in &self.lim.keys {
+        for want in &lim.keys {
             ok |= h.ct_eq(want).unwrap_u8();
         }
         ok == 1
@@ -127,6 +129,7 @@ impl Registry {
             res.retry_after_sec = after.as_secs_f64().ceil() as i64;
             res
         };
+        let lim = self.lim.read().unwrap().clone();
         // Counted per network before anything else is looked at: an IPv6 network
         // hands one home a great many addresses, so they count as one (net_of).
         // Per server only once the key is right, so a stranger making up server
@@ -134,10 +137,13 @@ impl Registry {
         if let Err(after) = self.tries.allow_or(&format!("ip:{}", net_of(ip))) {
             return busy(after);
         }
+        if self.blocked.lock().unwrap().contains(&server) {
+            return refuse("blocked", "This relay's operator has stopped serving this server.");
+        }
         if req.v != 1 {
             return refuse("bad", "This relay speaks version 1 of the registration.");
         }
-        if !self.key_ok(&req.key) {
+        if !self.key_ok(&lim, &req.key) {
             if req.key.is_empty() {
                 return refuse(
                     "key",
@@ -149,7 +155,7 @@ impl Registry {
         if let Err(after) = self.tries.allow_or(&format!("id:{server}")) {
             return busy(after);
         }
-        if req.devices.len() > self.lim.devices_per_server {
+        if req.devices.len() > lim.devices_per_server {
             return refuse("bad", "Too many devices listed for this relay.");
         }
         let mut devices = HashSet::new();
@@ -168,14 +174,14 @@ impl Registry {
         let now = (self.now)();
         self.expire_locked(&mut servers, now);
         if !servers.contains_key(&server) {
-            if servers.len() >= self.lim.servers {
+            if servers.len() >= lim.servers {
                 return refuse("full", "This relay has as many servers as it takes.");
             }
             let same = servers
                 .values()
                 .filter(|s| net_of(s.ip) == net_of(ip))
                 .count();
-            if same >= self.lim.per_ip {
+            if same >= lim.per_ip {
                 return refuse(
                     "full",
                     "This relay takes no more servers from your address.",
@@ -188,15 +194,18 @@ impl Registry {
                 name,
                 ip,
                 devices,
-                until: now + self.lim.ttl,
+                until: now + lim.ttl,
             },
         );
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
+        drop(servers);
+        // The expiry deadline moved: whoever sleeps until it looks again.
+        self.m.wake();
         RegisterResponse {
             ok: true,
-            ttl_sec: self.lim.ttl.as_secs() as i64,
+            ttl_sec: lim.ttl.as_secs() as i64,
             ..Default::default()
         }
     }
@@ -206,6 +215,53 @@ impl Registry {
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
+        self.m.usage.prune(|p| servers.contains_key(p));
+    }
+
+    /// The moment the first registration runs out, or None with nobody registered.
+    pub fn next_expiry(&self) -> Option<SystemTime> {
+        self.servers.lock().unwrap().values().map(|s| s.until).min()
+    }
+
+    /// Takes new limits, keys and access mode from `cfg` for every registration
+    /// from now on; servers already registered stay until they expire.
+    pub fn apply(&self, cfg: &Config) {
+        *self.lim.write().unwrap() = RegistryLimits::of(cfg);
+        self.tries.set_limit(cfg.limits.register_per_minute as usize);
+    }
+
+    /// Stops serving `server`: it is dropped now, refused when it registers
+    /// again, and what it still has open ends. Returns whether it was newly blocked.
+    pub fn block(&self, server: PeerId) -> bool {
+        let new = self.blocked.lock().unwrap().insert(server);
+        let mut servers = self.servers.lock().unwrap();
+        servers.remove(&server);
+        self.m
+            .servers
+            .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
+        self.m
+            .usage
+            .of(&server)
+            .blocked
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        new
+    }
+
+    pub fn unblock(&self, server: &PeerId) -> bool {
+        let was = self.blocked.lock().unwrap().remove(server);
+        if let Some(u) = self.m.usage.get(server) {
+            u.blocked.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        was
+    }
+
+    pub fn blocked(&self) -> Vec<PeerId> {
+        self.blocked.lock().unwrap().iter().copied().collect()
+    }
+
+    /// Takes the blocked set as it was kept (at start).
+    pub fn set_blocked(&self, list: impl IntoIterator<Item = PeerId>) {
+        *self.blocked.lock().unwrap() = list.into_iter().collect();
     }
 
     /// How many servers are registered now.
@@ -231,6 +287,9 @@ impl Acl for Registry {
         }
         if !allowed {
             self.m.refused("reserve");
+            if servers.contains_key(p) {
+                self.m.usage.of(p).refused("reserve", (self.now)());
+            }
         }
         allowed
     }
@@ -245,6 +304,9 @@ impl Acl for Registry {
             return true;
         }
         self.m.refused("connect");
+        if servers.contains_key(dest) {
+            self.m.usage.of(dest).refused("connect", (self.now)());
+        }
         false
     }
 }
@@ -365,7 +427,7 @@ pub const NO_IP: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 /// keys: when the table is full, new keys are refused, so filling it buys a
 /// stranger nothing.
 pub struct Window {
-    limit: usize,
+    limit: std::sync::atomic::AtomicUsize,
     span: Duration,
     max: usize,
     tries: Mutex<HashMap<String, Vec<SystemTime>>>,
@@ -375,12 +437,16 @@ pub struct Window {
 impl Window {
     pub fn new(limit: usize, span: Duration, max_keys: usize, now: Clock) -> Self {
         Window {
-            limit,
+            limit: limit.into(),
             span,
             max: max_keys,
             tries: Mutex::new(HashMap::new()),
             now,
         }
+    }
+
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.store(limit, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn allow(&self, key: &str) -> bool {
@@ -396,18 +462,19 @@ impl Window {
                 !(list.is_empty() || dur_between(now, *list.last().unwrap()) >= self.span)
             });
         }
+        let limit = self.limit.load(std::sync::atomic::Ordering::Relaxed);
         let known = tries.contains_key(key);
         if !known && tries.len() >= self.max {
             return Err(self.span);
         }
         let list = tries.entry(key.to_string()).or_default();
         list.retain(|t| dur_between(now, *t) < self.span);
-        if list.len() >= self.limit {
+        if list.len() >= limit {
             let after = if list.is_empty() {
                 self.span
             } else {
                 self.span
-                    .saturating_sub(dur_between(now, list[list.len() - self.limit]))
+                    .saturating_sub(dur_between(now, list[list.len() - limit]))
             };
             return Err(after.max(Duration::from_secs(1)));
         }
@@ -453,6 +520,16 @@ mod tests {
     use super::testutil::*;
     use super::*;
     use std::sync::Mutex as M;
+
+    trait Ok_ {
+        fn ok_(&self) -> bool;
+    }
+    impl Ok_ for RegisterResponse {
+        fn ok_(&self) -> bool {
+            assert!(self.ok, "{self:?}");
+            true
+        }
+    }
 
     fn req(key: &str, devices: Vec<String>) -> RegisterRequest {
         RegisterRequest {
@@ -631,5 +708,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn new_limits_and_keys_apply_to_the_next_registration() {
+        let (clock, _t) = moving_clock();
+        let mut cfg = test_config();
+        cfg.limits.servers = 1;
+        let reg = Registry::with_clock(&cfg, Arc::new(Metrics::new()), clock);
+        let (a, b) = (id(2), id(3));
+        assert!(reg.register(a, ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+        let res = reg.register(b, ip("203.0.113.10"), &req(TEST_KEY, vec![]));
+        assert!(!res.ok && res.reason == "full", "{res:?}");
+        let mut next = cfg.clone();
+        next.limits.servers = 2;
+        next.keys = vec!["a-newer-access-key-0123456789".into()];
+        reg.apply(&next);
+        let res = reg.register(b, ip("203.0.113.10"), &req(TEST_KEY, vec![]));
+        assert!(!res.ok && res.reason == "key", "the old key: {res:?}");
+        let res = reg.register(
+            b,
+            ip("203.0.113.10"),
+            &req("a-newer-access-key-0123456789", vec![]),
+        );
+        assert!(res.ok, "the new key and limit: {res:?}");
+        assert!(
+            reg.allow_reserve(&a, None),
+            "a server registered before the change keeps its place"
+        );
+    }
+
+    #[test]
+    fn a_blocked_server_is_dropped_refused_and_counted_out() {
+        let (clock, _t) = moving_clock();
+        let m = Arc::new(Metrics::new());
+        let reg = Registry::with_clock(&test_config(), m.clone(), clock);
+        let (s, d) = (id(2), id(3));
+        assert!(reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![d.to_string()])).ok_());
+        let used = m.usage.of(&s);
+        assert!(reg.block(s));
+        assert!(
+            !reg.allow_reserve(&s, None) && !reg.allow_connect(&d, &s),
+            "a blocked server kept its place"
+        );
+        assert!(used.blocked.load(std::sync::atomic::Ordering::Relaxed));
+        let res = reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![]));
+        assert!(!res.ok && res.reason == "blocked", "{res:?}");
+        assert_eq!(m.servers.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(reg.unblock(&s) && reg.blocked().is_empty());
+        assert!(!used.blocked.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(reg.register(s, ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+    }
+
+    #[test]
+    fn the_next_expiry_is_the_first_to_run_out_and_use_of_gone_servers_is_forgotten() {
+        let (clock, t) = moving_clock();
+        let m = Arc::new(Metrics::new());
+        let reg = Registry::with_clock(&test_config(), m.clone(), clock);
+        assert_eq!(reg.next_expiry(), None, "nobody registered: nothing to wait for");
+        let start = *t.lock().unwrap();
+        assert!(reg.register(id(2), ip("203.0.113.9"), &req(TEST_KEY, vec![])).ok_());
+        *t.lock().unwrap() += Duration::from_secs(60);
+        assert!(reg.register(id(3), ip("203.0.113.10"), &req(TEST_KEY, vec![])).ok_());
+        assert_eq!(reg.next_expiry(), Some(start + Duration::from_secs(900)));
+        m.usage.of(&id(2)).bytes.store(5, std::sync::atomic::Ordering::Relaxed);
+        *t.lock().unwrap() += Duration::from_secs(14 * 60 + 30);
+        assert_eq!(reg.count(), 1);
+        assert!(
+            m.usage.get(&id(2)).is_none() && m.usage.get(&id(3)).is_none(),
+            "use of a server that is gone, or never used, is kept"
+        );
     }
 }

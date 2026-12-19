@@ -4,11 +4,60 @@
 //! Counters kept with atomics and written in Prometheus' text format by hand:
 //! a scrape costs nothing, and the relay needs no metrics library.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+use libp2p::PeerId;
+
+/// What one registered server has used: bytes carried, circuits now, and why
+/// the relay last said no to someone reaching it.
+#[derive(Default)]
+pub struct ServerUse {
+    pub bytes: AtomicI64,
+    pub circuits: AtomicI64,
+    /// Set while the server is blocked: its open circuits end at their next write.
+    pub blocked: AtomicBool,
+    last_refusal: Mutex<Option<(String, SystemTime)>>,
+}
+
+impl ServerUse {
+    pub fn refused(&self, reason: &str, at: SystemTime) {
+        *self.last_refusal.lock().unwrap() = Some((reason.to_string(), at));
+    }
+
+    pub fn last_refusal(&self) -> Option<(String, SystemTime)> {
+        self.last_refusal.lock().unwrap().clone()
+    }
+}
+
+/// Use per server, made when the first circuit to it opens or someone is
+/// refused. Kept only for registered servers and ones with a circuit open.
+#[derive(Default)]
+pub struct Usage {
+    map: Mutex<HashMap<PeerId, Arc<ServerUse>>>,
+}
+
+impl Usage {
+    pub fn of(&self, p: &PeerId) -> Arc<ServerUse> {
+        self.map.lock().unwrap().entry(*p).or_default().clone()
+    }
+
+    /// The server's use if any has been counted.
+    pub fn get(&self, p: &PeerId) -> Option<Arc<ServerUse>> {
+        self.map.lock().unwrap().get(p).cloned()
+    }
+
+    /// Forgets servers `keep` doesn't name that carry nothing now.
+    pub fn prune(&self, keep: impl Fn(&PeerId) -> bool) {
+        self.map
+            .lock()
+            .unwrap()
+            .retain(|p, u| keep(p) || u.circuits.load(Relaxed) > 0);
+    }
+}
 
 pub struct Metrics {
     pub start: SystemTime,
@@ -22,7 +71,11 @@ pub struct Metrics {
     pub bytes: AtomicI64,
     /// Registrations accepted, renewals included.
     pub registered: AtomicI64,
+    /// Times a timer woke the relay's own housekeeping (idle: none).
+    pub wakeups: AtomicI64,
+    pub usage: Usage,
     refusal: Mutex<BTreeMap<String, i64>>,
+    wake: tokio::sync::watch::Sender<u64>,
 }
 
 impl Default for Metrics {
@@ -41,8 +94,21 @@ impl Metrics {
             circuits_all: 0.into(),
             bytes: 0.into(),
             registered: 0.into(),
+            wakeups: 0.into(),
+            usage: Usage::default(),
             refusal: Mutex::new(BTreeMap::new()),
+            wake: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    /// Something happened that housekeeping's timers depend on (a circuit
+    /// opened, a server registered): whoever sleeps until a deadline looks again.
+    pub fn wake(&self) {
+        self.wake.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.wake.subscribe()
     }
 
     pub fn refused(&self, reason: &str) {
@@ -110,6 +176,12 @@ impl Metrics {
             "Registrations accepted, renewals included.",
             "counter",
             self.registered.load(Relaxed),
+        );
+        g(
+            "wittyrelay_timer_wakeups_total",
+            "Times a housekeeping timer woke the relay: none while nothing is held.",
+            "counter",
+            self.wakeups.load(Relaxed),
         );
         let _ = write!(
             w,

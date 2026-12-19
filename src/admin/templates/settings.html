@@ -6,7 +6,7 @@
 {% if d.applied %}<p class="note ok" role="status">Saved and applied.</p>
 {% elif d.saved %}<p class="note ok" role="status">Saved.</p>{% endif %}
 {% if d.loadErr %}<p class="note bad" role="alert">The configuration file has a problem, and the relay would refuse it at its next start: {{ d.loadErr }}</p>
-{% elif d.pending %}<p class="note warn" role="status">Restart the relay to apply the saved limits. Servers are told the limits when they register, so they change only at a restart: <code>docker compose restart wittyrelay</code></p>{% endif %}
+{% elif d.pending %}<p class="note warn" role="status">The configuration file holds settings the relay isn't running with, from a change made outside this page. Send the relay SIGHUP (<code>docker kill -s HUP wittyrelay</code>) to take them, or restart it: <code>docker compose restart wittyrelay</code></p>{% endif %}
 
 <form method="post" action="/settings" class="settings" novalidate>
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -41,7 +41,7 @@
   {% endfor %}
   <div class="actions">
     <button class="btn primary" type="submit">Save settings</button>
-    <p class="muted small">The log level applies at once; limits at the next restart.</p>
+    <p class="muted small">Everything here applies at once to new connections. What is already open keeps the limits it began with. Servers are told the new limits when they renew.</p>
   </div>
 </form>
 

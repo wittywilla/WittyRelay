@@ -70,6 +70,11 @@ impl History {
         });
     }
 
+    /// When the last reading was taken.
+    pub fn last_at(&self) -> Option<SystemTime> {
+        self.inner.lock().unwrap().list.back().map(|s| s.at)
+    }
+
     pub fn rates(&self) -> Rates {
         let h = self.inner.lock().unwrap();
         let mut out = Rates {

@@ -38,7 +38,8 @@ pub fn route(core: &Core, req: &Req) -> Resp {
             Resp::text(200, "ready\n")
         }
         "/metrics" => {
-            let tok = &core.cfg.metrics_token;
+            let cfg = core.cfg();
+            let tok = &cfg.metrics_token;
             if !tok.is_empty() {
                 let got = req.header("authorization");
                 let want = format!("Bearer {tok}");

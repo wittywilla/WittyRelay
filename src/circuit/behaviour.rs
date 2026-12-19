@@ -23,7 +23,10 @@
 use std::{
     collections::{HashMap, VecDeque, hash_map},
     ops::Add,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    },
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -48,15 +51,80 @@ use crate::circuit::{
 };
 
 /// Configuration for the relay [`Behaviour`].
-pub struct Config {
-    pub max_reservations: usize,
-    pub reservation_duration: Duration,
-    pub max_circuits: usize,
+pub struct Limits {
+    max_reservations: AtomicUsize,
+    max_circuits: AtomicUsize,
     /// Circuits one peer may be in at once, as source or destination.
-    pub max_circuits_per_peer: usize,
-    pub max_circuit_duration: Duration,
+    max_circuits_per_peer: AtomicUsize,
+    max_circuit_secs: AtomicU64,
     /// 0 for no limit.
-    pub max_circuit_bytes: u64,
+    max_circuit_bytes: AtomicU64,
+}
+
+impl Limits {
+    pub fn new(
+        max_reservations: usize,
+        max_circuits: usize,
+        max_circuits_per_peer: usize,
+        max_circuit_duration: Duration,
+        max_circuit_bytes: u64,
+    ) -> Arc<Limits> {
+        let l = Limits {
+            max_reservations: 0.into(),
+            max_circuits: 0.into(),
+            max_circuits_per_peer: 0.into(),
+            max_circuit_secs: 0.into(),
+            max_circuit_bytes: 0.into(),
+        };
+        l.set(
+            max_reservations,
+            max_circuits,
+            max_circuits_per_peer,
+            max_circuit_duration,
+            max_circuit_bytes,
+        );
+        Arc::new(l)
+    }
+
+    /// New limits. Circuits open keep the duration and bytes they began with.
+    pub fn set(
+        &self,
+        max_reservations: usize,
+        max_circuits: usize,
+        max_circuits_per_peer: usize,
+        max_circuit_duration: Duration,
+        max_circuit_bytes: u64,
+    ) {
+        self.max_reservations.store(max_reservations, Relaxed);
+        self.max_circuits.store(max_circuits, Relaxed);
+        self.max_circuits_per_peer
+            .store(max_circuits_per_peer, Relaxed);
+        self.max_circuit_secs
+            .store(max_circuit_duration.as_secs(), Relaxed);
+        self.max_circuit_bytes.store(max_circuit_bytes, Relaxed);
+    }
+
+    pub fn reservations(&self) -> usize {
+        self.max_reservations.load(Relaxed)
+    }
+    pub fn circuits(&self) -> usize {
+        self.max_circuits.load(Relaxed)
+    }
+    pub fn per_peer(&self) -> usize {
+        self.max_circuits_per_peer.load(Relaxed)
+    }
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs(self.max_circuit_secs.load(Relaxed))
+    }
+    pub fn bytes(&self) -> u64 {
+        self.max_circuit_bytes.load(Relaxed)
+    }
+}
+
+pub struct Config {
+    pub reservation_duration: Duration,
+    /// What a place and a circuit may hold; changed while the relay runs.
+    pub limits: Arc<Limits>,
     /// Who may hold a place and who may reach whom.
     pub acl: Arc<dyn Acl>,
     /// Counts what happens.
@@ -350,6 +418,12 @@ impl Behaviour {
             .filter(|c| matches!(c.status, CircuitStatus::Accepted))
         {
             self.config.metrics.circuits.fetch_sub(1, Relaxed);
+            self.config
+                .metrics
+                .usage
+                .of(&circuit.dst_peer_id)
+                .circuits
+                .fetch_sub(1, Relaxed);
             self.queued_actions
                 .push_back(ToSwarm::GenerateEvent(Event::CircuitClosed {
                     src_peer_id: circuit.src_peer_id,
@@ -402,8 +476,7 @@ impl NetworkBehaviour for Behaviour {
         Ok(Either::Left(Handler::new(
             handler::Config {
                 reservation_duration: self.config.reservation_duration,
-                max_circuit_duration: self.config.max_circuit_duration,
-                max_circuit_bytes: self.config.max_circuit_bytes,
+                limits: self.config.limits.clone(),
                 pacer: self.config.pacer.clone(),
             },
             ConnectedPoint::Listener {
@@ -430,8 +503,7 @@ impl NetworkBehaviour for Behaviour {
         Ok(Either::Left(Handler::new(
             handler::Config {
                 reservation_duration: self.config.reservation_duration,
-                max_circuit_duration: self.config.max_circuit_duration,
-                max_circuit_bytes: self.config.max_circuit_bytes,
+                limits: self.config.limits.clone(),
                 pacer: self.config.pacer.clone(),
             },
             ConnectedPoint::Dialer {
@@ -496,7 +568,7 @@ impl NetworkBehaviour for Behaviour {
                     .allow_reserve(&event_source, Some(endpoint.get_remote_address()))
                 {
                     Some(proto::Status::PermissionDenied)
-                } else if (!renewed && active_total >= self.config.max_reservations)
+                } else if (!renewed && active_total >= self.config.limits.reservations())
                     || (!renewed
                         && self
                             .connections
@@ -639,14 +711,17 @@ impl NetworkBehaviour for Behaviour {
                         }),
                     }
                 } else if self.circuits.num_circuits_of_peer(event_source)
-                    >= self.config.max_circuits_per_peer
+                    >= self.config.limits.per_peer()
                     || self
                         .circuits
                         .num_circuits_of_peer(inbound_circuit_req.dst())
-                        >= self.config.max_circuits_per_peer
-                    || self.circuits.len() >= self.config.max_circuits
+                        >= self.config.limits.per_peer()
+                    || self.circuits.len() >= self.config.limits.circuits()
                 {
                     // Deny circuit exceeding limits.
+                    if let Some(u) = self.config.metrics.usage.get(&inbound_circuit_req.dst()) {
+                        u.refused("circuit-limit", std::time::SystemTime::now());
+                    }
                     ToSwarm::NotifyHandler {
                         handler: NotifyHandler::One(connection),
                         peer_id: event_source,
@@ -784,6 +859,14 @@ impl NetworkBehaviour for Behaviour {
                 self.circuits.accepted(circuit_id);
                 self.config.metrics.circuits.fetch_add(1, Relaxed);
                 self.config.metrics.circuits_all.fetch_add(1, Relaxed);
+                self.config
+                    .metrics
+                    .usage
+                    .of(&dst_peer_id)
+                    .circuits
+                    .fetch_add(1, Relaxed);
+                // Rates are read while something is open: the sampler's timer is armed.
+                self.config.metrics.wake();
                 self.queued_actions
                     .push_back(ToSwarm::GenerateEvent(Event::CircuitReqAccepted {
                         src_peer_id: event_source,
@@ -812,6 +895,12 @@ impl NetworkBehaviour for Behaviour {
             } => {
                 self.circuits.remove(circuit_id);
                 self.config.metrics.circuits.fetch_sub(1, Relaxed);
+                self.config
+                    .metrics
+                    .usage
+                    .of(&dst_peer_id)
+                    .circuits
+                    .fetch_sub(1, Relaxed);
 
                 self.queued_actions
                     .push_back(ToSwarm::GenerateEvent(Event::CircuitClosed {
