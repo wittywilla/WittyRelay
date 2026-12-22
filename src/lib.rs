@@ -10,13 +10,19 @@
 //! it through the relay, every limit is said before use, and speed is limited
 //! per connection and in all. What it carries is encrypted end to end between
 //! the device and the server: the relay can't read the media.
+//!
+//! The library without the `web` feature is the relay alone: a program that
+//! embeds it gives it a configuration, a data folder, a key and a logger.
 
+#[cfg(feature = "web")]
 pub mod admin;
 pub mod circuit;
 pub mod config;
 pub mod guard;
 pub mod health;
+#[cfg(feature = "web")]
 pub mod http;
+#[cfg(feature = "web")]
 pub mod httpd;
 pub mod logring;
 pub mod metrics;

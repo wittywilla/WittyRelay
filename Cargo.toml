@@ -42,6 +42,13 @@ path = "src/lib.rs"
 [[bin]]
 name = "wittyrelay"
 path = "src/main.rs"
+required-features = ["web"]
+
+[features]
+default = ["web"]
+# The health and metrics server and the admin page. A program that embeds the
+# relay alone builds with `default-features = false`.
+web = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:minijinja", "dep:argon2"]
 
 [dependencies]
 libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "quic", "noise", "yamux", "identify", "ping", "macros", "ed25519"] }
@@ -57,13 +64,13 @@ bytes = "1"
 either = "1"
 tracing = "0.1"
 thiserror = "2"
-hyper = { version = "1", default-features = false, features = ["server", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-minijinja = { version = "2", default-features = false, features = ["builtins", "multi_template", "serde"] }
-argon2 = "0.5"
+minijinja = { version = "2", default-features = false, features = ["builtins", "multi_template", "serde"], optional = true }
+argon2 = { version = "0.5", optional = true }
 base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
@@ -71,6 +78,14 @@ subtle = "2"
 getrandom = "0.3"
 time = { version = "0.3", default-features = false, features = ["std", "formatting"] }
 memory-stats = "1"
+
+[[test]]
+name = "relay"
+required-features = ["web"]
+
+[[example]]
+name = "uidemo"
+required-features = ["web"]
 
 [dev-dependencies]
 libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "quic", "noise", "yamux", "identify", "ping", "macros", "ed25519", "relay"] }
