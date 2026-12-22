@@ -1,0 +1,111 @@
+{% extends "layout.html" %}{% block content %}{% set d = data %}
+<div class="page-head">
+  <h1>Status</h1>
+  <p class="muted">Counts only: the relay can't see what it carries, and this page doesn't show who uses it. <span class="live" data-live>Updates every 5 seconds.</span></p>
+</div>
+
+<section class="tiles" aria-label="The relay now">
+  <article class="tile">
+    <h2>Relay</h2>
+    <p class="big"><span data-k="state">{{ d.state }}</span></p>
+    <p class="muted">Version <span data-k="version">{{ d.version }}</span>, up <span data-k="uptime">{{ d.uptime }}</span></p>
+  </article>
+  <article class="tile">
+    <h2>Health servers see</h2>
+    <p class="big"><span class="health" data-health="{{ d.healthState }}" data-k="health">{{ d.health }}</span> <small>load <span data-k="healthLoad">{{ d.healthLoad }}</span></small></p>
+    <p class="muted" data-k="healthNote">{{ d.healthNote }}</p>
+  </article>
+  <article class="tile">
+    <h2>Servers registered</h2>
+    <p class="big"><span data-k="servers">{{ d.servers }}</span> <small>of <span data-k="serversMax">{{ d.serversMax }}</span></small></p>
+    <p class="muted"><span data-k="places">{{ d.places }}</span> holding a place now</p>
+  </article>
+  <article class="tile">
+    <h2>Device connections</h2>
+    <p class="big"><span data-k="circuits">{{ d.circuits }}</span> <small>open</small></p>
+    <p class="muted"><span data-k="perMinute">{{ d.perMinute }}</span> in the last minute, <span data-k="opened">{{ d.opened }}</span> since start</p>
+  </article>
+  <article class="tile">
+    <h2>All connections</h2>
+    <p class="big"><span data-k="conns">{{ d.conns }}</span> <small>of <span data-k="connsMax">{{ d.connsMax }}</span></small></p>
+    <p class="muted"><span data-k="connsDetail">{{ d.connsDetail }}</span>{% if d.memory %}. Memory <span data-k="memory">{{ d.memory }}</span>{% endif %}</p>
+  </article>
+  <article class="tile">
+    <h2>Bandwidth now</h2>
+    <p class="big"><span data-k="now">{{ d.now }}</span></p>
+    <p class="muted">Peak <span data-k="peak">{{ d.peak }}</span>, <span data-k="peakAt">{{ d.peakAt }}</span></p>
+  </article>
+  <article class="tile">
+    <h2>Limits hit</h2>
+    <p class="big"><span data-k="limitsHit">{{ d.limitsHit }}</span></p>
+    <p class="muted">Refusals since start, listed below</p>
+  </article>
+</section>
+
+<section class="card" aria-labelledby="bw-title">
+  <div class="card-head">
+    <h2 id="bw-title">Bandwidth, last 10 minutes</h2>
+    <p class="muted"><span data-k="cap">{{ d.cap }}</span>. Both ways together. <span data-k="relayed">{{ d.relayed }}</span> passed on since start.</p>
+  </div>
+  <div class="spark-wrap">
+    <svg class="spark" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-labelledby="bw-title bw-top">
+      <line class="spark-base" x1="0" y1="118" x2="600" y2="118"/>
+      <polyline class="spark-line" data-spark points="{{ d.spark }}"/>
+    </svg>
+    <p class="spark-top muted" id="bw-top">Top of the graph: <span data-k="sparkTop">{{ d.sparkTop }}</span></p>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="net-title">
+  <h2 id="net-title">Limits per network</h2>
+  <p class="muted small">So one home, office or phone network can't take the whole relay. Counted from addresses the relay holds in memory only: this page and the log show numbers, never addresses.</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th scope="col">Limit</th><th scope="col" class="num">Allowed</th><th scope="col" class="num">Busiest now</th><th scope="col" class="num">At the limit now</th></tr></thead>
+      <tbody data-rows="limits" data-cols="label allowed busiest atLimit" data-empty="">
+        {% for r in d.limits %}<tr><td>{{ r.label }}</td><td class="num">{{ r.allowed }}</td><td class="num">{{ r.busiest }}</td><td class="num">{{ r.atLimit }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="cols">
+  <section class="card" aria-labelledby="ref-title">
+    <h2 id="ref-title">Limits hit, by reason</h2>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Reason</th><th scope="col" class="num">Times</th></tr></thead>
+        <tbody data-rows="refused" data-cols="label count" data-empty="Nothing refused since the relay started.">
+          {% for r in d.refused %}<tr><td>{{ r.label }}</td><td class="num">{{ r.count }}</td></tr>{% else %}<tr><td colspan="2" class="empty">Nothing refused since the relay started.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="reg-title">
+    <h2 id="reg-title">Registered servers</h2>
+    <p class="muted small">Short IDs are made fresh each time the relay starts. They can't be traced back to a server. Carried counts bytes both ways since a server first used a circuit.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Server</th><th scope="col" class="num">Devices listed</th><th scope="col" class="num">Circuits now</th><th scope="col" class="num">Carried</th><th scope="col" class="num">Last refusal</th><th scope="col" class="num">Renews within</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody data-rows="registered" data-cols="id devices circuits carried refusal renews" data-empty="No servers registered right now." data-action="/servers/block" data-label="Stop serving">
+          {% for r in d.registered %}<tr><td><code>{{ r.id }}</code></td><td class="num">{{ r.devices }}</td><td class="num">{{ r.circuits }}</td><td class="num">{{ r.carried }}</td><td class="num">{{ r.refusal }}</td><td class="num">{{ r.renews }}</td><td><form method="post" action="/servers/block"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn ghost small" type="submit">Stop serving<span class="visually-hidden"> {{ r.id }}</span></button></form></td></tr>{% else %}<tr><td colspan="7" class="empty">No servers registered right now.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="blocked-title">
+    <h2 id="blocked-title">Servers not served</h2>
+    <p class="muted small">A server stopped here is dropped at once, its open connections end, and it is refused when it registers again, until you serve it again. The list is kept across restarts.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Server</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody data-rows="blocked" data-cols="id" data-empty="No server is stopped." data-action="/servers/unblock" data-label="Serve again">
+          {% for r in d.blocked %}<tr><td><code>{{ r.id }}</code></td><td><form method="post" action="/servers/unblock"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="btn ghost small" type="submit">Serve again<span class="visually-hidden"> {{ r.id }}</span></button></form></td></tr>{% else %}<tr><td colspan="2" class="empty">No server is stopped.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

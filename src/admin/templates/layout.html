@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="same-origin">
+<meta name="robots" content="noindex, nofollow">
+<title>{{ title }} · WittyRelay</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body{% if not signed %} class="solo"{% endif %}>
+<a class="skip" href="#main">Skip to content</a>
+{% if signed %}
+<header class="top">
+  <div class="top-row">
+    <a class="brand" href="/">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" class="mark-bg"/><path class="mark-fg" d="M7 11h6l3 10 3-10h6" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Witty<b>Relay</b></span>
+      <span class="visually-hidden">admin</span>
+    </a>
+    <span class="pill" data-k="state" data-state="{% if up %}up{% else %}down{% endif %}">{% if up %}Up{% else %}Starting{% endif %}</span>
+    <form class="signout" method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn ghost small" type="submit">Sign out</button>
+    </form>
+  </div>
+  <nav class="tabs" aria-label="Admin pages">
+    <a href="/status"{% if nav == "status" %} aria-current="page"{% endif %}>Status</a>
+    <a href="/health"{% if nav == "health" %} aria-current="page"{% endif %}>Health</a>
+    <a href="/settings"{% if nav == "settings" %} aria-current="page"{% endif %}>Settings</a>
+    <a href="/connect"{% if nav == "connect" %} aria-current="page"{% endif %}>Connect a server</a>
+  </nav>
+</header>
+{% endif %}
+<main id="main" tabindex="-1">
+{% if signed %}{% include "messages.html" %}{% endif %}
+{% block content %}{% endblock %}
+</main>
+{% if signed %}
+<footer class="foot">
+  <span>WittyRelay {{ ver }}{% if name %} · {{ name }}{% endif %}</span>
+  <span>Free software, <a href="https://github.com/wittywilla/WittyRelay" rel="noreferrer">source and help</a></span>
+</footer>
+{% endif %}
+</body>
+</html>
