@@ -300,7 +300,7 @@ impl Server {
         let out = self
             .env
             .get_template(&tpl)
-            .and_then(|t| t.render(minijinja::Value::from_serialize(&p)));
+            .and_then(|t| t.render(minijinja::Value::from(minijinja::value::Serde(&p))));
         match out {
             Ok(b) => htmlr(code, b),
             Err(e) => {
@@ -596,7 +596,7 @@ impl Server {
             }
             _ => {}
         }
-        p.data = minijinja::Value::from_serialize(self.status_view());
+        p.data = minijinja::Value::from(minijinja::value::Serde(self.status_view()));
         self.render(req, "status", 200, p, Some(&c.sess))
     }
 
@@ -788,7 +788,7 @@ impl Server {
             });
         }
         let mut p = Page::new("Health", "health");
-        p.data = minijinja::Value::from_serialize(&v);
+        p.data = minijinja::Value::from(minijinja::value::Serde(&v));
         self.render(req, "health", 200, p, Some(&c.sess))
     }
 
@@ -807,7 +807,7 @@ impl Server {
             name: cfg.name.clone(),
         };
         let mut p = Page::new("Connect a server", "connect");
-        p.data = minijinja::Value::from_serialize(&v);
+        p.data = minijinja::Value::from(minijinja::value::Serde(&v));
         self.render(req, "connect", 200, p, Some(&c.sess))
     }
 
@@ -1021,7 +1021,7 @@ impl Server {
         v.applied = form_get(&q, "saved") == "now";
         v.pw_changed = form_has(&q, "password");
         let mut p = Page::new("Settings", "settings");
-        p.data = minijinja::Value::from_serialize(&v);
+        p.data = minijinja::Value::from(minijinja::value::Serde(&v));
         self.render(req, "settings", 200, p, Some(&c.sess))
     }
 
@@ -1062,7 +1062,7 @@ impl Server {
             let v = self.settings_data(&next);
             let mut p = Page::new("Settings", "settings");
             p.error = msg.into();
-            p.data = minijinja::Value::from_serialize(&v);
+            p.data = minijinja::Value::from(minijinja::value::Serde(&v));
             self.render(req, "settings", code, p, Some(&c.sess))
         };
         if !bad.is_empty() {
@@ -1116,7 +1116,7 @@ impl Server {
         if let Err(e) = self.src.block(&id, block) {
             let mut p = Page::new("Status", "status");
             p.error = e;
-            p.data = minijinja::Value::from_serialize(self.status_view());
+            p.data = minijinja::Value::from(minijinja::value::Serde(self.status_view()));
             return self.render(req, "status", 422, p, Some(&c.sess));
         }
         self.log().info(
@@ -1138,7 +1138,7 @@ impl Server {
             let mut v = self.settings_data(&cur);
             v.pw_error = msg.into();
             let mut p = Page::new("Settings", "settings");
-            p.data = minijinja::Value::from_serialize(&v);
+            p.data = minijinja::Value::from(minijinja::value::Serde(&v));
             self.render(req, "settings", code, p, Some(&c.sess))
         };
         let who = client_key(req);
