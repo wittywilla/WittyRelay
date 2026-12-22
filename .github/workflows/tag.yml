@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Adapted from module-kit's tag.yml (kit/module-kit.sh in WittyModule) for WittyRelay's version files:
+# Adapted from module-kit's tag.yml (kit/module-kit.sh in WittyMediaSDK) for WittyRelay's version files:
 # Cargo.toml's workspace version, the Dockerfile's VERSION, and a CHANGELOG.md section.
 #
 # The only way a version tag is made. The repository's rules refuse a v* tag pushed from anywhere
@@ -54,7 +54,7 @@ jobs:
       tag: ${{ steps.what.outputs.tag }}
       sha: ${{ steps.what.outputs.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -130,7 +130,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0

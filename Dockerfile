@@ -6,11 +6,11 @@
 # cross-compiled for each platform buildx asks for (amd64, arm64) with zig as
 # the linker, so no emulation is needed.
 
-FROM --platform=$BUILDPLATFORM rust:1.96-alpine AS build
+FROM --platform=$BUILDPLATFORM rust:1.100-alpine AS build
 ARG TARGETARCH
 ARG VERSION=0.3.0
 RUN apk add --no-cache musl-dev zig cmake make perl \
- && cargo install --locked cargo-zigbuild --version 0.20.1
+ && cargo install --locked cargo-zigbuild --version 0.25.1
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -25,7 +25,7 @@ RUN case "$TARGETARCH" in \
  && install -D "/target/$t/release/wittyrelay" /out/wittyrelay \
  && mkdir -p /out/data
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/wittyrelay /usr/local/bin/wittyrelay
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
