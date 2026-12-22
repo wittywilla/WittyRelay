@@ -2,8 +2,9 @@
 name: ci
 on:
   push:
-    branches: [testing, nightly, alpha]
+    branches: [nightly, alpha]
   pull_request:
+    branches: [main, alpha, nightly]
   workflow_dispatch:
 
 permissions:
