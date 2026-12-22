@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha2::Sha256;
 
@@ -76,7 +76,7 @@ fn salt() -> &'static [u8; 32] {
 /// A fresh one every run, so short IDs can't be matched to a server's peer ID
 /// or followed from one run to the next.
 pub fn anon_id(s: &str) -> String {
-    let mut h = <Hmac<Sha256> as Mac>::new_from_slice(salt()).expect("any key length");
+    let mut h = <Hmac<Sha256> as KeyInit>::new_from_slice(salt()).expect("any key length");
     h.update(s.as_bytes());
     let out = h.finalize().into_bytes();
     format!("srv-{}", hex(&out[..3]))
