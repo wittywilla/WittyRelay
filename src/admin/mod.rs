@@ -140,6 +140,8 @@ impl Server {
         for (name, text) in [
             ("layout.html", include_str!("templates/layout.html")),
             ("lockup.html", include_str!("templates/lockup.html")),
+            ("messages.html", include_str!("templates/messages.html")),
+            ("cardfoot.html", include_str!("templates/cardfoot.html")),
             ("setup.html", include_str!("templates/setup.html")),
             ("login.html", include_str!("templates/login.html")),
             ("status.html", include_str!("templates/status.html")),

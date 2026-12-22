@@ -36,13 +36,14 @@
 </header>
 {% endif %}
 <main id="main" tabindex="-1">
-{% if flash %}<p class="note ok" role="status">{{ flash }}</p>{% endif %}
-{% if error %}<p class="note bad" role="alert">{{ error }}</p>{% endif %}
+{% if signed %}{% include "messages.html" %}{% endif %}
 {% block content %}{% endblock %}
 </main>
+{% if signed %}
 <footer class="foot">
   <span>WittyRelay {{ ver }}{% if name %} · {{ name }}{% endif %}</span>
   <span>Free software, <a href="https://github.com/wittywilla/WittyRelay" rel="noreferrer">source and help</a></span>
 </footer>
+{% endif %}
 </body>
 </html>

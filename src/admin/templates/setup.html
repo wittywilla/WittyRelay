@@ -1,8 +1,9 @@
 {% extends "layout.html" %}{% block content %}
 <section class="auth card">
   {% include "lockup.html" %}
+  {% include "messages.html" %}
   <h1>Set the admin password</h1>
-  <p>This page shows how your relay is doing and changes its limits. First, choose a password for it.</p>
+  <p>Choose a password for this relay's admin page.</p>
   {% if not secure %}<p class="note warn" role="alert">This page isn't open over HTTPS or from this machine, so the browser won't keep you signed in. Open it at <code>http://localhost:8081</code> on the relay's machine, through an SSH tunnel, or behind a reverse proxy with HTTPS.</p>{% endif %}
   <form method="post" action="/setup" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -29,5 +30,6 @@
     <pre><code>docker compose exec -T wittyrelay wittyrelay admin-password &lt;&lt;&lt; 'your new password'</code></pre>
     <p>Then reload this page and sign in.</p>
   </details>
+  {% include "cardfoot.html" %}
 </section>
 {% endblock %}
