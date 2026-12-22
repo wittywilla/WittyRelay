@@ -191,7 +191,7 @@ impl ConnTable {
             memory_mib: process_mib(),
             ..Default::default()
         };
-        for (_, (_, i)) in g.conns.iter() {
+        for (_, i) in g.conns.values() {
             u.open += 1;
             if i.inbound {
                 u.inbound += 1;
@@ -296,7 +296,7 @@ impl NetworkBehaviour for Guard {
         _: ConnectionId,
         event: THandlerOutEvent<Self>,
     ) {
-        libp2p::core::util::unreachable(event)
+        match event {}
     }
 
     fn poll(&mut self, _: &mut Context<'_>) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {

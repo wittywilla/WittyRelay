@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 WittyWilla and contributors
 #![allow(dead_code)]
+// The derive below writes a call after an event that can never happen.
+#![allow(unreachable_code)]
 
 //! Everything here runs on 127.0.0.1: a relay, a "server" and "devices" that
 //! are plain libp2p nodes speaking what WittyMediaServer speaks.

@@ -39,14 +39,24 @@ use crate::{USER_AGENT, VERSION};
 /// trickles is cut off then.
 pub const REGISTER_WAIT: Duration = Duration::from_secs(20);
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    guard: Guard,
-    circuit: circuit::Behaviour,
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    stream: libp2p_stream::Behaviour,
+/// The behaviour in a module of its own: the derive writes a call after an event
+/// that can never happen (the guard's), and the compiler says so of the derive's
+/// own code, which nothing outside this module can answer for.
+mod behaviour {
+    #![allow(unreachable_code)]
+
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) guard: Guard,
+        pub(super) circuit: circuit::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) stream: libp2p_stream::Behaviour,
+    }
 }
+use behaviour::{Behaviour, BehaviourEvent};
 
 fn max_circuit_duration(minutes: i64) -> Duration {
     if minutes > 0 {
@@ -303,7 +313,7 @@ impl Relay {
             .map_err(|e| e.to_string())?
             .with_quic()
             .with_behaviour(|_| behaviour)
-            .map_err(|e| e.to_string())?
+            .unwrap_or_else(|e| match e {})
             .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
             .build();
         for a in &listen {
