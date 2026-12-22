@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Adapted from module-kit's tag.yml (kit/module-kit.sh in WittyModule) for WittyRelay's version files:
-# internal/relay/service.go's Version, the Dockerfile's VERSION, and a CHANGELOG.md section.
+# Cargo.toml's workspace version, the Dockerfile's VERSION, and a CHANGELOG.md section.
 #
 # The only way a version tag is made. The repository's rules refuse a v* tag pushed from anywhere
 # else, and refuse moving or deleting one for everyone; only this workflow's deploy key may create
@@ -29,7 +29,7 @@ on:
         required: false
         type: string
       folder:
-        description: For a Go module in a folder (such as wittydvdplayer), that folder; the tag is then <folder>/v<version>
+        description: For a module in a folder (such as wittydvdplayer), that folder; the tag is then <folder>/v<version>
         required: false
         type: string
       dry_run:
@@ -85,8 +85,8 @@ jobs:
           }
           found=0
           at() { git show "$sha:$dir/$1" 2>/dev/null; }
-          if at internal/relay/service.go >/dev/null; then
-            says internal/relay/service.go "$(at internal/relay/service.go | sed -n 's/^var Version = "\(.*\)"/\1/p' | head -1)"; found=1
+          if at Cargo.toml >/dev/null; then
+            says Cargo.toml "$(at Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"; found=1
           fi
           if at Dockerfile >/dev/null; then
             says Dockerfile "$(at Dockerfile | sed -n 's/^ARG VERSION=\(.*\)$/\1/p' | head -1)"; found=1

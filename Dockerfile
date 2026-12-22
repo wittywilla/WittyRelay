@@ -1,24 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 WittyWilla and contributors
 #
-# A static binary on distroless: no shell, no package manager, runs as an
-# unprivileged user. Built for each platform buildx asks for (amd64, arm64)
-# by cross-compiling, so no emulation is needed. Base images are pinned by
-# digest; Dependabot proposes new ones.
+# A static musl binary on distroless: no shell, no package manager, runs as an
+# unprivileged user. Built once on the build machine's own platform and
+# cross-compiled for each platform buildx asks for (amd64, arm64) with zig as
+# the linker, so no emulation is needed.
 
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
-ARG TARGETOS TARGETARCH
+FROM --platform=$BUILDPLATFORM rust:1.96-alpine AS build
+ARG TARGETARCH
 ARG VERSION=0.3.0
+RUN apk add --no-cache musl-dev zig cmake make perl \
+ && cargo install --locked cargo-zigbuild --version 0.20.1
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w -X github.com/wittywilla/wittyrelay/internal/relay.Version=${VERSION}" \
-    -o /out/wittyrelay ./cmd/wittyrelay \
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+ENV WITTYRELAY_VERSION=${VERSION} CARGO_TARGET_DIR=/target
+RUN case "$TARGETARCH" in \
+      amd64) t=x86_64-unknown-linux-musl ;; \
+      arm64) t=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported architecture $TARGETARCH"; exit 1 ;; \
+    esac \
+ && rustup target add "$t" \
+ && cargo zigbuild --release --locked --target "$t" --bin wittyrelay \
+ && install -D "/target/$t/release/wittyrelay" /out/wittyrelay \
  && mkdir -p /out/data
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/wittyrelay /usr/local/bin/wittyrelay
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
