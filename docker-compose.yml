@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# A WittyRelay for your own servers (and friends'). Steps are in README.md:
-#   1. docker compose run --rm wittyrelay key      -> put the key below
-#   2. set WITTYRELAY_ANNOUNCE to your public name or address
-#   3. docker compose up -d && docker compose logs wittyrelay | grep "relay address"
-#   4. the admin page: http://localhost:8081 on this machine; the setup token is in
-#      docker compose logs wittyrelay | grep "setup token"
+# A WittyRelay for your own servers (and friends'):
+#   WITTYRELAY_ANNOUNCE=/ip4/YOUR.PUBLIC.IP/udp/4001/quic-v1,/ip4/YOUR.PUBLIC.IP/tcp/4001 docker compose up -d
+#   docker compose logs wittyrelay    -> the relay's address, its access key (first start) and the admin setup token
 services:
   wittyrelay:
-    image: ghcr.io/wittywilla/wittyrelay:latest
-    # Or build it here: build: .
+    build: .
+    image: wittyrelay
     restart: unless-stopped
     ports:
       - "4001:4001/udp"   # QUIC: what servers and apps use first
@@ -20,11 +17,12 @@ services:
     environment:
       WITTYRELAY_NAME: "My WittyRelay"
       WITTYRELAY_NOTE: "Run by me, for my family's servers."
-      # How servers reach this relay from the internet: your domain or public IP.
-      WITTYRELAY_ANNOUNCE: "/dns4/relay.example.com/udp/4001/quic-v1,/dns4/relay.example.com/tcp/4001"
+      # How servers reach this relay from the internet: your public IP or name, IPv6 too if you have it.
+      WITTYRELAY_ANNOUNCE: "${WITTYRELAY_ANNOUNCE:-}"
       # "key": only servers you gave a key to. "open": any server (still registered and limited).
       WITTYRELAY_ACCESS: "key"
-      WITTYRELAY_KEYS: "change-me-run-wittyrelay-key"
+      # A key is made on the first start and kept in the data volume. Or name your own (`wittyrelay key`):
+      # WITTYRELAY_KEYS: ""
       # Or keep keys out of the environment: a file, one key a line, as a Docker secret.
       # WITTYRELAY_KEYS_FILE: /run/secrets/wittyrelay_keys
       # The admin page, inside the container. The port above keeps it to this machine.

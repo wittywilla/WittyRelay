@@ -11,6 +11,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use libp2p::Multiaddr;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
@@ -138,6 +139,9 @@ pub struct Config {
     pub metrics_token: String,
     pub log_level: String,
     pub admin: Admin,
+    /// The access key this start made, to be shown once.
+    #[serde(skip)]
+    pub new_key: Option<String>,
     /// For tests: how long a registration may take.
     #[serde(skip)]
     pub register_wait: Option<Duration>,
@@ -155,7 +159,7 @@ impl Default for Config {
             listen: vec![],
             announce: vec![],
             http: ":8080".into(),
-            data_dir: "/data".into(),
+            data_dir: default_data_dir(),
             access: "key".into(),
             keys: vec![],
             allow_private: false,
@@ -164,6 +168,7 @@ impl Default for Config {
             metrics_token: String::new(),
             log_level: "info".into(),
             admin: Admin::default(),
+            new_key: None,
             register_wait: None,
             tap: Tap::default(),
         }
@@ -201,9 +206,77 @@ pub fn config_path_with(get: &dyn Fn(&str) -> Option<String>) -> (PathBuf, bool)
     (p, e)
 }
 
-/// Reads the file (if any) and the environment.
+/// `/data` where it is there (the container's volume), else a folder of this user's own.
+fn default_data_dir() -> String {
+    if Path::new("/data").is_dir() {
+        return "/data".into();
+    }
+    let own = getenv("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| getenv("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .or_else(|| getenv("HOME").map(|h| Path::new(&h).join(".local/share")));
+    own.map_or_else(
+        || "wittyrelay-data".into(),
+        |d| d.join("wittyrelay").display().to_string(),
+    )
+}
+
+/// Reads the file (if any) and the environment. A relay that needs keys and was
+/// given none uses one of its own, made the first time and kept in the data folder.
 pub fn load() -> Result<Config, (Config, String)> {
-    load_with(&getenv, &|p| std::fs::read(p))
+    with_own_key(load_with(&getenv, &|p| std::fs::read(p)))
+}
+
+/// Gives a configuration whose only fault is having no key the relay's own.
+fn with_own_key(loaded: Result<Config, (Config, String)>) -> Result<Config, (Config, String)> {
+    let Err((mut c, why)) = loaded else {
+        return loaded;
+    };
+    let only_the_key = c.access == "key" && c.keys.is_empty() && c.check() == Err(why.clone());
+    if !only_the_key || getenv("WITTYRELAY_KEYS_FILE").is_some() {
+        return Err((c, why));
+    }
+    match own_key(&c.data_dir) {
+        Ok((key, new)) => {
+            c.new_key = new.then(|| key.clone());
+            c.keys = vec![key];
+            match c.check() {
+                Ok(()) => Ok(c),
+                Err(e) => Err((c, e)),
+            }
+        }
+        Err(e) => Err((c, e)),
+    }
+}
+
+/// Adds the relay's own key, if it made one, to a key relay that names none.
+pub fn fill_own_key(c: &mut Config) {
+    if c.access == "key"
+        && c.keys.is_empty()
+        && let Ok(key) = std::fs::read_to_string(Path::new(&c.data_dir).join("access.key"))
+    {
+        c.keys = vec![key.trim().to_string()];
+    }
+}
+
+/// The key in `access.key`, and whether it was made now.
+fn own_key(dir: &str) -> Result<(String, bool), String> {
+    let path = Path::new(dir).join("access.key");
+    let kept = |e: std::io::Error| format!("keeping an access key in {dir}: {e}");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok((text.trim().to_string(), false)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut b = [0u8; 24];
+            crate::util::fill_random(&mut b);
+            let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+            crate::settings::make_private_dir(Path::new(dir)).map_err(kept)?;
+            crate::settings::write_atomic(&path, format!("{key}\n").as_bytes())
+                .map_err(|e| format!("keeping an access key in {dir}: {e}"))?;
+            Ok((key, true))
+        }
+        Err(e) => Err(kept(e)),
+    }
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> std::io::Result<Vec<u8>>;
@@ -508,6 +581,26 @@ mod tests {
             c.from_env(&env(&e), &no_files).is_err(),
             "a speed that isn't a number was taken"
         );
+    }
+
+    /// A key relay given no key never lets anyone in without one: it makes its own and keeps it.
+    #[test]
+    fn a_relay_given_no_key_makes_one_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = Config {
+            data_dir: dir.path().display().to_string(),
+            ..Config::default()
+        };
+        let why = bare.check().unwrap_err();
+        let first = with_own_key(Err((bare.clone(), why.clone()))).unwrap();
+        assert!(first.access == "key" && first.keys.len() == 1 && first.keys[0].len() >= 16);
+        assert_eq!(first.new_key.as_ref(), Some(&first.keys[0]));
+        let again = with_own_key(Err((bare.clone(), why))).unwrap();
+        assert_eq!((again.keys, again.new_key), (first.keys, None));
+        // Any other fault is still a fault.
+        let bad = Config { port: 0, ..bare };
+        let why = bad.check().unwrap_err();
+        assert!(with_own_key(Err((bad, why))).is_err());
     }
 
     #[test]
