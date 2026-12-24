@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "wittyrelay-code"
+description = "The relay code: one text or QR with all a WittyMediaServer needs to use a WittyRelay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bs58 = "0.5"
+sha2 = "0.11"
+thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"

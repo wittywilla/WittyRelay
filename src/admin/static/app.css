@@ -265,3 +265,8 @@ legend + * { clear: both; }
 @media (max-width: 380px) { .tiles { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
 @media (forced-colors: active) { .dot, .pill::before { forced-color-adjust: none; } }
+
+.qr { width: min(100%, 280px); padding: var(--sp-3); background: #fff; border-radius: var(--r-sm); margin: var(--sp-4) auto; }
+.qr svg { display: block; width: 100%; height: auto; }
+.code-shown code { overflow-wrap: anywhere; }
+.row-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; }

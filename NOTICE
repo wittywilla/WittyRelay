@@ -8,5 +8,8 @@ The circuit relay in src/circuit/ is adapted from the relay v2 code of
 rust-libp2p (MIT; Copyright 2021 Protocol Labs), with per-connection pacing,
 total-rate and per-address limits, and admission hooks added. The original
 copyright and permission notice is kept at the top of each adapted file.
+The QUIC transport in quic/ is that of libp2p-quic 0.14.0, part of rust-libp2p (MIT;
+Copyright 2017-2020 Parity Technologies (UK) Ltd.), with another congestion control.
+
 Built on rust-libp2p and its dependencies, each under its own licence (MIT,
 Apache-2.0, BSD, MPL-2.0). `cargo metadata` lists each one.

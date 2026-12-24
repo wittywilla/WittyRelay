@@ -956,7 +956,7 @@ fn formatting() {
 async fn the_health_page_says_what_the_relay_checks() {
     let hz = Harness::new();
     let (tok, _) = hz.setup().await;
-    let port = Config::default().port;
+    let port = 443;
     let page = hz.get("/health", &tok).await.text_body();
     for want in [
         "Checks",
@@ -964,8 +964,8 @@ async fn the_health_page_says_what_the_relay_checks() {
         &format!("On port {port}, UDP (QUIC) and TCP."),
         "Servers are told: OK",
         "Load 40%.",
-        "Access keys required",
-        "1 access key set. Only servers given one can register.",
+        "Only for servers with a code",
+        "1 relay code given out.",
         "Settings can be saved",
         "No warnings in the last hour",
         "Public addresses",
@@ -1003,27 +1003,22 @@ async fn the_connect_page_walks_through_pointing_a_server_at_the_relay() {
     let hz = Harness::new();
     let (tok, _) = hz.setup().await;
     let page = hz.get("/connect", &tok).await.text_body();
-    let port = Config::default().port;
     for want in [
         "Connect a server",
-        "Open the relay's port",
-        &format!("{port}/UDP"),
-        &format!("{port}/TCP"),
-        "Give the server owner an access key",
-        "WITTYRELAY_KEYS",
-        "Add the relay on the server",
-        "Paste one of these addresses and the access key",
+        "443/UDP",
+        "443/TCP",
+        "Grandma",
+        "2 of 5",
+        "Make the code",
         "relay.example.com",
-        "Check it worked",
-        "every five minutes",
-        "docker-compose.yml",
     ] {
         assert!(page.contains(want), "the connect page lacks {want:?}");
     }
-    // The ports kept to this machine are said not to be opened, and are not in the list to open.
-    assert!(page.contains("stay closed to the internet"));
-    // Keys are never shown, not even the one that is set.
-    assert!(!page.contains(SECRET_KEY) && !page.contains(SECRET_METRICS));
+    // A code is shown only when asked for, and no other secret ever.
+    assert!(!page.contains("wittyrelay:"));
+    let shown = hz.get("/connect?show=bcdf", &tok).await.text_body();
+    assert!(shown.contains("wittyrelay:") && shown.contains("<svg"));
+    assert!(!shown.contains(SECRET_KEY) && !shown.contains(SECRET_METRICS));
     // Just after the password is set, the page welcomes the person.
     let page = hz.get("/connect?welcome=1", &tok).await.text_body();
     assert!(page.contains("The password is set and you're signed in."));

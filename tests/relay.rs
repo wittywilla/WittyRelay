@@ -549,8 +549,12 @@ async fn limits_change_without_a_restart() {
         .register(&r, &req("another-access-key-0123456789", &[]))
         .await;
     assert!(res.ok, "the new key and the new server limit: {res:?}");
+    let bad = Config {
+        access: "anyone".into(),
+        ..Config::default()
+    };
     assert!(
-        r.snapshot().servers == 2 && r.core.apply(&Config::default()).is_err(),
+        r.snapshot().servers == 2 && r.core.apply(&bad).is_err(),
         "a reload that wouldn't start is refused and changes nothing"
     );
     assert_eq!(r.current_offer().circuits, 2);

@@ -1,39 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# A WittyRelay for your own servers (and friends'):
-#   WITTYRELAY_ANNOUNCE=/ip4/YOUR.PUBLIC.IP/udp/4001/quic-v1,/ip4/YOUR.PUBLIC.IP/tcp/4001 docker compose up -d
-#   docker compose logs wittyrelay    -> the relay's address, its access key (first start) and the admin setup token
+# A WittyRelay in Docker. install.sh does the same without Docker, and is less work.
+#   docker compose up -d
+#   docker compose exec wittyrelay wittyrelay code     -> the relay code for your server
 services:
   wittyrelay:
     build: .
     image: wittyrelay
     restart: unless-stopped
     ports:
-      - "4001:4001/udp"   # QUIC: what servers and apps use first
-      - "4001:4001/tcp"   # TCP: for networks that let no UDP out
-      - "127.0.0.1:8080:8080"   # health, metrics and /info: this machine only
+      - "443:443/udp"   # QUIC: what servers and apps use first
+      - "443:443/tcp"   # TLS: for networks that let nothing else out
       - "127.0.0.1:8081:8081"   # the admin page: this machine only (an SSH tunnel reaches it from elsewhere)
     volumes:
-      - wittyrelay-data:/data   # the relay's key, the admin password's hash, and settings saved on the admin page
+      - wittyrelay-data:/data   # the relay's identity, its codes, and settings saved on the admin page
     environment:
-      WITTYRELAY_NAME: "My WittyRelay"
-      WITTYRELAY_NOTE: "Run by me, for my family's servers."
-      # How servers reach this relay from the internet: your public IP or name, IPv6 too if you have it.
-      WITTYRELAY_ANNOUNCE: "${WITTYRELAY_ANNOUNCE:-}"
-      # "key": only servers you gave a key to. "open": any server (still registered and limited).
-      WITTYRELAY_ACCESS: "key"
-      # A key is made on the first start and kept in the data volume. Or name your own (`wittyrelay key`):
-      # WITTYRELAY_KEYS: ""
-      # Or keep keys out of the environment: a file, one key a line, as a Docker secret.
-      # WITTYRELAY_KEYS_FILE: /run/secrets/wittyrelay_keys
+      WITTYRELAY_PORT: "443"
+      # Found by itself at most providers. Otherwise: your public IP address or name.
+      WITTYRELAY_ADDRESS: "${WITTYRELAY_ADDRESS:-}"
       # The admin page, inside the container. The port above keeps it to this machine.
-      # Remove this line to turn it off.
       WITTYRELAY_ADMIN: ":8081"
-      # Limits are set on the admin page (saved in the data volume). Set one here instead
-      # and the environment wins: the admin page shows it, read-only. For example:
-      # WITTYRELAY_KBPS: "8000"         # per connection, each way
-      # WITTYRELAY_TOTAL_KBPS: "50000"  # everything together, each way
-      # WITTYRELAY_MAX_HEIGHT: "1080"   # picture size streams through it keep to
-      # WITTYRELAY_SERVERS: "32"
       WITTYRELAY_MEMORY_MIB: "192"   # a little under mem_limit below
     read_only: true
     cap_drop: [ALL]

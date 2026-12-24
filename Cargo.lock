@@ -1483,6 +1483,7 @@ dependencies = [
  "libp2p-relay",
  "libp2p-swarm",
  "libp2p-tcp",
+ "libp2p-tls",
  "libp2p-upnp",
  "libp2p-yamux",
  "multiaddr",
@@ -2390,6 +2391,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"
@@ -3628,6 +3635,7 @@ dependencies = [
  "proptest",
  "prost",
  "prost-codec",
+ "qrcode",
  "serde",
  "serde_json",
  "sha2",
@@ -3635,6 +3643,38 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tokio",
+ "tracing",
+ "wittyrelay-code",
+ "wittyrelay-quic",
+]
+
+[[package]]
+name = "wittyrelay-code"
+version = "0.3.0"
+dependencies = [
+ "bs58",
+ "proptest",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wittyrelay-quic"
+version = "0.3.0"
+dependencies = [
+ "futures",
+ "futures-timer",
+ "if-watch",
+ "libp2p-core",
+ "libp2p-identity",
+ "libp2p-tls",
+ "quinn",
+ "quinn-proto",
+ "rand",
+ "ring",
+ "socket2",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

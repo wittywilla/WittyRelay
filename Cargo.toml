@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
-members = ["."]
+members = [".", "code", "quic"]
 resolver = "3"
 
 [workspace.package]
@@ -51,8 +51,9 @@ default = ["web"]
 web = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:minijinja", "dep:argon2"]
 
 [dependencies]
-libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "quic", "noise", "yamux", "identify", "ping", "macros", "ed25519"] }
+libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "tls", "noise", "yamux", "identify", "ping", "macros", "ed25519"] }
 libp2p-stream = "0.5.0-alpha"
+wittyrelay-quic = { path = "quic" }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "signal", "sync", "io-util", "fs"] }
 futures = "0.3"
 futures-timer = "3"
@@ -72,6 +73,8 @@ serde_json = "1"
 minijinja = { version = "3", default-features = false, features = ["builtins", "multi_template", "serde"], optional = true }
 argon2 = { version = "0.6", optional = true }
 base64 = "0.23"
+wittyrelay-code = { path = "code" }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 sha2 = "0.11"
 hmac = "0.13"
 subtle = "2"

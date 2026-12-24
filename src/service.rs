@@ -13,12 +13,15 @@ use std::time::{Duration, SystemTime};
 use base64::Engine as _;
 use futures::StreamExt;
 use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
 use libp2p::swarm::{NetworkBehaviour, StreamProtocol, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, SwarmBuilder, identify, noise, ping, tcp, yamux};
 use tokio::sync::Notify;
 
 use crate::circuit;
 use crate::circuit::pace::Pacer;
+use crate::code::{Place, RelayCode};
+use crate::codes::Codes;
 use crate::config::Config;
 use crate::guard::{ConnTable, Guard};
 use crate::health::{
@@ -172,6 +175,32 @@ pub fn offer_of(cfg: &Config) -> Offer {
     }
 }
 
+/// The port when none was chosen: 443, which every network lets out, or 4001 where this computer already uses 443
+/// (a web server) or doesn't let this program have it.
+fn free_port() -> i64 {
+    let free = |p: u16| {
+        std::net::TcpListener::bind(("0.0.0.0", p)).is_ok()
+            && std::net::UdpSocket::bind(("0.0.0.0", p)).is_ok()
+    };
+    if free(443) { 443 } else { 4001 }
+}
+
+/// The port found free on the first start, and the same one ever after: the codes given out name it.
+fn kept_port(dir: &str) -> i64 {
+    let path = Path::new(dir).join("port");
+    if let Some(port) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse::<u16>().ok())
+    {
+        return port.into();
+    }
+    let port = free_port();
+    // Not kept: it is looked for again the next time.
+    let _ = crate::settings::make_private_dir(Path::new(dir));
+    let _ = crate::settings::write_atomic(&path, format!("{port}\n").as_bytes());
+    port
+}
+
 /// Reads the relay's identity from `dir`, making one the first time. The
 /// relay's ID, which servers pin, is the public half: keep the file. The file
 /// is the base64 of a 32-byte Ed25519 seed and a newline.
@@ -230,6 +259,8 @@ pub struct Core {
     circuit_limits: Arc<circuit::Limits>,
     pacer: Pacer,
     listen: Mutex<Vec<Multiaddr>>,
+    /// Where others find it.
+    places: Mutex<Vec<Place>>,
     ready: AtomicBool,
     stop: Notify,
 }
@@ -253,8 +284,18 @@ impl Relay {
     /// Starts the relay with `key` as its identity. Needs a running Tokio runtime.
     pub fn start(cfg: Config, key: Keypair, log: Logger) -> Result<Relay, String> {
         cfg.check()?;
+        let mut cfg = cfg;
+        if cfg.port == 0 {
+            cfg.port = kept_port(&cfg.data_dir);
+        }
+        let secure = crate::tls::transport(&key)?;
         let m = Arc::new(Metrics::new());
-        let registry = Arc::new(Registry::with_clock(&cfg, m.clone(), system_clock()));
+        let mut registry = Registry::with_clock(&cfg, m.clone(), system_clock());
+        registry.codes = Codes::open(&cfg.data_dir)?;
+        if let Some(key) = cfg.first_key {
+            registry.codes.first(key)?;
+        }
+        let registry = Arc::new(registry);
         let table = ConnTable::new(&cfg);
         let id = key.public().to_peer_id();
 
@@ -263,8 +304,8 @@ impl Relay {
             vec![
                 format!("/ip4/0.0.0.0/udp/{p}/quic-v1"),
                 format!("/ip6/::/udp/{p}/quic-v1"),
-                format!("/ip4/0.0.0.0/tcp/{p}"),
-                format!("/ip6/::/tcp/{p}"),
+                format!("/ip4/0.0.0.0/tcp/{p}/tls"),
+                format!("/ip6/::/tcp/{p}/tls"),
             ]
         } else {
             cfg.listen.clone()
@@ -311,7 +352,10 @@ impl Relay {
                 yamux::Config::default,
             )
             .map_err(|e| e.to_string())?
-            .with_quic()
+            .with_other_transport(crate::quic::transport)
+            .unwrap_or_else(|e| match e {})
+            .with_other_transport(|_| secure)
+            .unwrap_or_else(|e| match e {})
             .with_behaviour(|_| behaviour)
             .unwrap_or_else(|e| match e {})
             .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
@@ -342,6 +386,7 @@ impl Relay {
             pacer,
             hc: HealthCache::default(),
             listen: Mutex::new(vec![]),
+            places: Mutex::new(vec![]),
             ready: AtomicBool::new(false),
             stop: Notify::new(),
         });
@@ -360,8 +405,15 @@ impl Relay {
         let task = tokio::spawn(async move {
             // Housekeeping has its own task, and timers only while something needs one.
             let upkeep = tokio::spawn(upkeep(c.m.clone(), c.registry.clone(), c.bw.clone()));
+            let (told, mut found) = tokio::sync::mpsc::channel(1);
+            let look = tokio::spawn(look_around(c.clone(), told));
             loop {
                 tokio::select! {
+                    Some(addrs) = found.recv() => {
+                        for a in addrs {
+                            swarm.add_external_address(a);
+                        }
+                    }
                     _ = c.stop.notified() => break,
                     ev = swarm.select_next_some() => c.on_event(&mut swarm, ev),
                     Some((_, mut s)) = info_in.next() => {
@@ -381,6 +433,7 @@ impl Relay {
                 }
             }
             upkeep.abort();
+            look.abort();
         });
 
         let r = Relay {
@@ -404,12 +457,6 @@ impl Relay {
                 ("circuits", &l.circuits.to_string()),
             ],
         );
-        if cfg.announce.is_empty() && !cfg.allow_private {
-            core.log.warn(
-                "no public address is set (WITTYRELAY_ANNOUNCE); servers are told what this machine finds, which behind NAT or in Docker is usually a private one",
-                &[],
-            );
-        }
         Ok(r)
     }
 
@@ -449,7 +496,86 @@ impl Relay {
     }
 }
 
+/// Finds out where this relay is, once it listens, and says so to those who connect.
+async fn look_around(core: Arc<Core>, tell: tokio::sync::mpsc::Sender<Vec<Multiaddr>>) {
+    // The cards' addresses come in one after the other, at once.
+    for _ in 0..100 {
+        if core.ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let cfg = core.cfg();
+    let own: Vec<IpAddr> = core
+        .listen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(ip_of)
+        .collect();
+    let places = crate::whereami::places(&cfg.address, &own).await;
+    if places.is_empty() && !cfg.allow_private && cfg.announce.is_empty() {
+        core.log.warn(
+            "this computer's public address isn't known; set it with WITTYRELAY_ADDRESS=203.0.113.5 (or its name)",
+            &[],
+        );
+    }
+    if cfg.announce.is_empty() {
+        let addrs = core
+            .code_with([0; 16], places.clone())
+            .addrs()
+            .into_iter()
+            .filter_map(|a| {
+                let at: Multiaddr = a.parse().ok()?;
+                Some(
+                    at.iter()
+                        .filter(|p| !matches!(p, Protocol::P2p(_)))
+                        .collect::<Multiaddr>(),
+                )
+            });
+        let _ = tell.send(addrs.collect()).await;
+    }
+    *core.places.lock().unwrap() = places;
+}
+
+fn port_u16(port: i64) -> u16 {
+    u16::try_from(port).unwrap_or(443)
+}
+
 impl Core {
+    /// Where others find this relay. Empty while it isn't known.
+    pub fn places(&self) -> Vec<Place> {
+        self.places.lock().unwrap().clone()
+    }
+
+    /// A relay code as text, with its ID: the one asked for, or the first.
+    pub fn code(&self, id: Option<&str>) -> Result<(String, String), String> {
+        let (id, key) = self
+            .registry
+            .codes
+            .key(id)
+            .ok_or("There is no code with that name. See: wittyrelay codes")?;
+        let places = self.places();
+        if places.is_empty() {
+            return Err("This computer's public address isn't known. Find it on your provider's page, then run the \
+                        install line again with it at the end, such as: sh -s -- 203.0.113.5"
+                .into());
+        }
+        Ok((id, self.code_with(key, places).text()))
+    }
+
+    fn code_with(&self, key: [u8; 16], places: Vec<Place>) -> RelayCode {
+        // This relay's key is Ed25519: see `load_key`.
+        let relay = crate::code::relay_of(&self.id.to_string()).unwrap_or_default();
+        RelayCode {
+            relay,
+            key,
+            port: port_u16(self.cfg().port),
+            places,
+        }
+    }
+
     pub fn ready(&self) -> bool {
         self.ready.load(Relaxed)
     }
@@ -544,6 +670,10 @@ impl Core {
         let id = self.id.to_string();
         let cfg = self.cfg();
         let base: Vec<Multiaddr> = if cfg.announce.is_empty() {
+            let places = self.places();
+            if !places.is_empty() {
+                return self.code_with([0; 16], places).addrs();
+            }
             self.listen.lock().unwrap().clone()
         } else {
             cfg.announce.iter().filter_map(|a| a.parse().ok()).collect()
