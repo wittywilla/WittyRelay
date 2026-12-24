@@ -77,6 +77,30 @@ fn max_circuit_bytes(data_mib: i64) -> u64 {
     }
 }
 
+/// What one place and one circuit may hold with these settings.
+pub(crate) fn circuit_limits(cfg: &Config) -> Arc<circuit::Limits> {
+    let l = &cfg.limits;
+    circuit::Limits::new(
+        l.servers as usize,
+        (l.servers * l.circuits) as usize,
+        l.circuits as usize,
+        max_circuit_duration(l.minutes),
+        max_circuit_bytes(l.data_mib),
+    )
+}
+
+/// The same for a relay that runs: circuits that are open keep what they began with.
+pub(crate) fn set_circuit_limits(limits: &circuit::Limits, cfg: &Config) {
+    let l = &cfg.limits;
+    limits.set(
+        l.servers as usize,
+        (l.servers * l.circuits) as usize,
+        l.circuits as usize,
+        max_circuit_duration(l.minutes),
+        max_circuit_bytes(l.data_mib),
+    );
+}
+
 /// The servers an operator stopped serving, kept as peer IDs in `blocked.json`.
 fn read_blocked(dir: &str) -> Result<Vec<PeerId>, String> {
     match std::fs::read(Path::new(dir).join("blocked.json")) {
@@ -312,15 +336,7 @@ impl Relay {
         };
 
         let l = &cfg.limits;
-        let max_circuit_duration = max_circuit_duration(l.minutes);
-        let max_circuit_bytes = max_circuit_bytes(l.data_mib);
-        let circuit_limits = circuit::Limits::new(
-            l.servers as usize,
-            (l.servers * l.circuits) as usize,
-            l.circuits as usize,
-            max_circuit_duration,
-            max_circuit_bytes,
-        );
+        let circuit_limits = circuit_limits(&cfg);
         let pacer = Pacer::new(l.kbps, l.total_kbps, m.clone(), cfg.tap.clone());
         let ccfg = circuit::Config {
             reservation_duration: Duration::from_secs(3600),
@@ -605,13 +621,7 @@ impl Core {
         self.registry.apply(&next);
         self.table.apply(&next);
         self.pacer.set(l.kbps, l.total_kbps);
-        self.circuit_limits.set(
-            l.servers as usize,
-            (l.servers * l.circuits) as usize,
-            l.circuits as usize,
-            max_circuit_duration(l.minutes),
-            max_circuit_bytes(l.data_mib),
-        );
+        set_circuit_limits(&self.circuit_limits, &next);
         let next = Arc::new(next);
         *self.cfg.write().unwrap() = next.clone();
         // What servers are told was said once: it is asked for again at the next renewal.

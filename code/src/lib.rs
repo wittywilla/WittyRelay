@@ -211,7 +211,12 @@ impl RelayCode {
     pub fn addrs(&self) -> Vec<String> {
         let (id, port) = (self.id(), self.port);
         let mut out = Vec::new();
-        for tail in [format!("udp/{port}/quic-v1"), format!("tcp/{port}/tls")] {
+        let mut tails = vec![format!("udp/{port}/quic-v1"), format!("tcp/{port}/tls")];
+        // One built into a server takes TCP as its server does, which isn't TLS.
+        if port != 443 {
+            tails.push(format!("tcp/{port}"));
+        }
+        for tail in tails {
             for place in &self.places {
                 let kind = match place {
                     Place::Ip(IpAddr::V4(_)) => "ip4",

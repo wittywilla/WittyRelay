@@ -21,6 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use wittyrelay_code::{RelayCode, key_of, relay_of};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -77,8 +78,18 @@ struct Row {
     name: &'static str,
     home: Net,
     away: Net,
-    relay: bool,
+    relay: Relay,
     then: Then,
+}
+
+/// What relay the server has a code for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Relay {
+    None,
+    /// A WittyRelay on a rented computer.
+    Rented,
+    /// The relay in a friend's server, which is on this kind of network.
+    Friend(Net),
 }
 
 const fn row(name: &'static str, home: Net, away: Net, then: Then) -> Row {
@@ -86,7 +97,7 @@ const fn row(name: &'static str, home: Net, away: Net, then: Then) -> Row {
         name,
         home,
         away,
-        relay: true,
+        relay: Relay::Rented,
         then,
     }
 }
@@ -96,14 +107,14 @@ const ROWS: &[Row] = &[
         name: "server with a public address, no relay",
         home: Net::Open,
         away: Net::Home,
-        relay: false,
+        relay: Relay::None,
         then: Then::Nothing,
     },
     Row {
         name: "router opens the port, no relay",
         home: Net::HomeOpens,
         away: Net::Mobile,
-        relay: false,
+        relay: Relay::None,
         then: Then::Nothing,
     },
     row(
@@ -223,6 +234,20 @@ const ROWS: &[Row] = &[
         Net::Strict,
         Then::NewAddress,
     ),
+    Row {
+        name: "strict - strict, a friend's server is the relay",
+        home: Net::Strict,
+        away: Net::Strict,
+        relay: Relay::Friend(Net::Open),
+        then: Then::Nothing,
+    },
+    Row {
+        name: "the same, the friend's router opened the port",
+        home: Net::Strict,
+        away: Net::Strict,
+        relay: Relay::Friend(Net::HomeOpens),
+        then: Then::Nothing,
+    },
     row("device sleeps 12 s", Net::Home, Net::Home, Then::Sleeps(12)),
 ];
 
@@ -636,18 +661,69 @@ fn key(tools: &Tools) -> std::io::Result<(String, String)> {
     ))
 }
 
+/// A friend's server that is a relay for whoever has its code, and a code.
+async fn friend(
+    tools: &Tools,
+    world: &World,
+    host: usize,
+    dir: &Path,
+) -> std::io::Result<(Program, String)> {
+    let (key, id) = key(tools)?;
+    let secret = "00112233445566778899aabbccddeeff";
+    let log = dir.join("friend.log");
+    let mut program = Program::start(world, host, &tools.connect, &["server"], &[], &log)?;
+    program.say(&json!("testbed-friend")).await;
+    program
+        .say(&json!({
+            "type": "settings", "key": key, "id": id, "name": "Friend", "port": 24000, "httpPort": 1,
+            "layers": {"dht": false, "relay": true, "holePunch": true, "portMap": true, "ipv6": true},
+            "devicesOnly": true, "relayKbps": 0, "staticRelays": [], "ownRelays": [],
+            "relay": {"kbps": 0, "totalKbps": 0, "maxHeight": 0, "servers": 4, "circuits": 4,
+                "codes": [{"id": "a", "key": secret, "most": 1, "servers": []}]},
+            "devices": [], "enrolIds": [], "joins": [], "limits": limits(),
+        }))
+        .await;
+    // Its address on the internet: its own, or the one its router opened the port on.
+    let outside = |v: &Value| -> Option<Ipv4Addr> {
+        v["addrs"].as_array()?.iter().find_map(|a| {
+            let ip = a.as_str()?.strip_prefix("/ip4/")?.split('/').next()?;
+            let ip: Ipv4Addr = ip.parse().ok()?;
+            (!ip.is_private() && !ip.is_loopback()).then_some(ip)
+        })
+    };
+    let heard = program
+        .hears(Duration::from_secs(12), |v| outside(v).is_some())
+        .await;
+    let ip = heard.and_then(|(_, v)| outside(&v));
+    let (Some(ip), Some(relay), Some(key)) = (ip, relay_of(&id), key_of(secret)) else {
+        return Err(std::io::Error::other("the friend's server has no address"));
+    };
+    let places = vec![wittyrelay_code::Place::Ip(ip.into())];
+    let code = RelayCode {
+        relay,
+        key,
+        port: 24000,
+        places,
+    };
+    Ok((program, code.text()))
+}
+
+fn limits() -> Value {
+    json!({"enrolSecs": 15, "joinSecs": 60, "enrolTriesPerKey": 5, "enrolTriesAll": 60,
+        "enrolTriesPerAddress": 10, "streamsPerDevice": 48, "relayDevices": 1024})
+}
+
 async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcome> {
     let dir = tools.work.join(format!("{nth:02}"));
     std::fs::create_dir_all(dir.join("relay"))?;
     let mut done = Outcome::default();
     let world = World::new(nth)?;
     let relay_host = world.host()?;
-    world.joins(
-        relay_host,
-        RELAY_V4.parse().ok(),
-        RELAY_V6.parse().ok(),
-        None,
-    )?;
+    let (v4, v6, gate) = match row.relay {
+        Relay::Friend(net) => build(&world, net, 3, 1)?,
+        _ => (RELAY_V4.parse().ok(), RELAY_V6.parse().ok(), None),
+    };
+    world.joins(relay_host, v4, v6, gate)?;
     let home = world.host()?;
     let (v4, v6, home_gate) = build(&world, row.home, 1, 1)?;
     world.joins(home, v4, v6, home_gate)?;
@@ -670,7 +746,15 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let mut relay = None;
     let mut relays: Vec<String> = Vec::new();
     let mut code = None;
-    if row.relay {
+    if let Relay::Friend(_) = row.relay {
+        let (program, text) = friend(tools, &world, relay_host, &dir).await?;
+        relays = RelayCode::read(&text)
+            .map(|c| c.addrs())
+            .unwrap_or_default();
+        code = Some(text);
+        relay = Some(program);
+    }
+    if row.relay == Relay::Rented {
         let id = output(&tools.relay, &["id"], &relay_env(tools, &dir))?;
         relay = Some(relay_starts(tools, &world, relay_host, &dir, 1).await?);
         relays = relay_addrs(tools.old, &format!("/p2p/{id}"));
@@ -712,20 +796,19 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
             "shareMaxHeight": 0, "staticRelays": [],
             "ownRelays": own,
             "devices": [device_id], "enrolIds": [], "joins": [],
-            "limits": {"enrolSecs": 15, "joinSecs": 60, "enrolTriesPerKey": 5, "enrolTriesAll": 60,
-                "enrolTriesPerAddress": 10, "streamsPerDevice": 48, "relayDevices": 1024},
+            "limits": limits(),
         }))
         .await;
     // The server has been up for a while when a device calls: registered, or known not to be.
     let registered = |v: &Value| v["type"] == "state" && v["ownRelays"][0]["state"] == "ok";
-    if row.relay
+    if row.relay != Relay::None
         && server
             .hears(Duration::from_secs(15), registered)
             .await
             .is_none()
     {
         done.words = "server never got onto the relay".into();
-    } else if !row.relay {
+    } else if row.relay == Relay::None {
         server
             .hears(Duration::from_secs(6), |v| {
                 v["type"] == "addrs"

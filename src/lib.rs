@@ -22,6 +22,7 @@ pub mod codes;
 pub mod config;
 #[cfg(feature = "web")]
 pub mod control;
+pub mod desk;
 pub mod guard;
 pub mod health;
 #[cfg(feature = "web")]
