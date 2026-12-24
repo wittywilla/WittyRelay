@@ -134,6 +134,7 @@ pub fn save_settings(
     let mut run = c.clone();
     run.from_env(get, &|p| std::fs::read(p))
         .map_err(SaveError::Other)?;
+    config::fill_own_key(&mut run);
     run.check().map_err(SaveError::Other)?;
 
     let set = |m: &mut BTreeMap<String, Value>, k: &str, v: Value| {
