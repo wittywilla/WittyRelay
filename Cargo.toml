@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
-members = [".", "code", "quic"]
+members = [".", "code", "file", "quic"]
 resolver = "3"
 
 [workspace.package]
