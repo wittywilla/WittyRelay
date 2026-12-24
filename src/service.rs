@@ -595,10 +595,10 @@ impl Core {
             read_message::<_, RegisterRequest>(&mut s, MAX_REGISTER),
         )
         .await;
-        let mut req_info = (String::new(), 0usize);
+        let mut devices = 0;
         let mut res = match read {
             Ok(Ok(req)) => {
-                req_info = (req.name.clone(), req.devices.len());
+                devices = req.devices.len();
                 self.registry.register(peer, ip, &req)
             }
             _ => {
@@ -612,22 +612,16 @@ impl Core {
         };
         res.offer = self.current_offer();
         let who = short(&peer.to_string());
-        let from = ip.to_string();
         if res.ok {
             self.m.registered.fetch_add(1, Relaxed);
             self.log.debug(
                 "server registered",
-                &[
-                    ("server", &who),
-                    ("name", &req_info.0),
-                    ("devices", &req_info.1.to_string()),
-                    ("from", &from),
-                ],
+                &[("server", &who), ("devices", &devices.to_string())],
             );
         } else {
             self.log.info(
                 "registration refused",
-                &[("server", &who), ("reason", &res.reason), ("from", &from)],
+                &[("server", &who), ("reason", &res.reason)],
             );
         }
         let left = wait.saturating_sub(started.elapsed());

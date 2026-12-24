@@ -212,6 +212,12 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
             return 1;
         }
     };
+    if let Some(new) = &cfg.new_key {
+        log.always(
+            "a new access key, to give your servers with the relay's address (kept in access.key in the data folder)",
+            &[("key", new)],
+        );
+    }
     let relay = match Relay::start(cfg.clone(), key, log.clone()) {
         Ok(r) => r,
         Err(e) => {

@@ -4,6 +4,8 @@
 
 ### New
 
+- **Easier to run your own.** `docker compose up` builds and starts it, the plain program keeps its data in your own folder, and an access key is made on the first start when none is named.
+- **The log no longer holds anyone's address.**
 - **Sign-in and first-run are one centred card** with the relay's mark and name (the name you gave it, if any), its messages and the version inside it.
 - **No idle wakeups.** The two 5-second timers are gone: the sampler runs only while a circuit is open and registrations are dropped at their own deadline. `wittyrelay_timer_wakeups_total` counts wakeups and is 0 while idle.
 - **Limits apply at once, to new circuits.** Saving the settings page, or SIGHUP, changes speeds, caps, durations, allowances and access lists in the running relay; open circuits keep theirs.
