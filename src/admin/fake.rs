@@ -81,6 +81,27 @@ impl Source for Fake {
         Ok(())
     }
 
+    fn codes(&self) -> Vec<crate::codes::Listed> {
+        vec![crate::codes::Listed {
+            id: "bcdf".into(),
+            name: "Grandma".into(),
+            made: 0,
+            most: 5,
+            servers: 2,
+        }]
+    }
+
+    fn code(&self, _id: &str) -> Result<String, String> {
+        let place = crate::code::Place::read("relay.example.com").ok_or("no place")?;
+        let code = crate::code::RelayCode {
+            relay: [7; 32],
+            key: [1; 16],
+            port: 443,
+            places: vec![place],
+        };
+        Ok(code.text())
+    }
+
     /// Moves the numbers on as time passes: about 18 Mbit/s, rising and
     /// falling, and a device connection every few seconds.
     fn snapshot(&self) -> Snapshot {
@@ -130,10 +151,10 @@ impl Source for Fake {
             ready: true,
             started: self.start,
             addrs: vec![
-                format!("/dns4/relay.example.com/udp/4001/quic-v1/p2p/{id}"),
-                format!("/dns4/relay.example.com/tcp/4001/p2p/{id}"),
+                format!("/dns4/relay.example.com/udp/443/quic-v1/p2p/{id}"),
+                format!("/dns4/relay.example.com/tcp/443/tls/p2p/{id}"),
             ],
-            port: 4001,
+            port: 443,
             offer: self.offer.clone(),
             servers: 5,
             reservations: 5,

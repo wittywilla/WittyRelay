@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Publishes the image to ghcr.io/wittywilla/wittyrelay for amd64 and arm64, only for a version
+# Publishes the programs install.sh downloads, with their checksums, and the image to ghcr.io/wittywilla/wittyrelay for amd64 and arm64, only for a version
 # tag (v0.1.0 -> 0.1.0, 0.1, latest) or when started by hand (as "edge"). Nothing is published
 # by an ordinary push: CI builds the image for both platforms without pushing it.
 name: release
@@ -12,6 +12,62 @@ permissions:
   contents: read
 
 jobs:
+  programs:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: wittyrelay-linux-x86_64 }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, name: wittyrelay-linux-aarch64 }
+          - { os: ubuntu-latest, target: armv7-unknown-linux-musleabihf, name: wittyrelay-linux-armv7 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: wittyrelay-macos-aarch64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: wittyrelay-macos-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: wittyrelay-windows-x86_64.exe }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --target "$TARGET" && rustup default 1.100.1
+      - name: Build
+        run: |
+          export WITTYRELAY_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$RUNNER_OS" = Linux ]; then
+            pip install --quiet ziglang==0.15.2 && cargo install --locked cargo-zigbuild --version 0.25.1
+            cargo zigbuild --release --locked --target "$TARGET"
+          else
+            cargo build --release --locked --target "$TARGET"
+          fi
+          mkdir out
+          cp target/"$TARGET"/release/wittyrelay* out/ && cd out && rm -f *.d *.pdb
+          mv wittyrelay* "$NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: out
+
+  publish:
+    needs: programs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir got
+          mkdir out && find got -type f -exec mv {} out/ \;
+          cd out && sha256sum wittyrelay-* > SHA256SUMS
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber ./*
+
   image:
     runs-on: ubuntu-latest
     permissions:

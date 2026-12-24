@@ -17,7 +17,11 @@
 #[cfg(feature = "web")]
 pub mod admin;
 pub mod circuit;
+pub mod code;
+pub mod codes;
 pub mod config;
+#[cfg(feature = "web")]
+pub mod control;
 pub mod guard;
 pub mod health;
 #[cfg(feature = "web")]
@@ -31,7 +35,24 @@ pub mod registry;
 pub mod service;
 pub mod settings;
 pub mod snapshot;
+/// QUIC as relays, servers and devices all speak it.
+pub mod quic {
+    use libp2p::core::muxing::StreamMuxerBox;
+    use libp2p::core::transport::Boxed;
+    use libp2p::identity::Keypair;
+    use libp2p::{PeerId, Transport};
+    pub use wittyrelay_quic::*;
+
+    /// The transport, for a node with this key.
+    pub fn transport(key: &Keypair) -> Boxed<(PeerId, StreamMuxerBox)> {
+        tokio::Transport::new(Config::new(key))
+            .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
+            .boxed()
+    }
+}
+pub mod tls;
 pub mod util;
+pub mod whereami;
 
 /// Set at build time (WITTYRELAY_VERSION), else the package's version.
 pub const VERSION: &str = match option_env!("WITTYRELAY_VERSION") {

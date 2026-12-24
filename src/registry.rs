@@ -14,6 +14,7 @@ use libp2p::{Multiaddr, PeerId};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::codes::{Codes, Verdict};
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::protocol::{RegisterRequest, RegisterResponse};
@@ -69,6 +70,7 @@ pub struct Registry {
     now: Clock,
     m: Arc<Metrics>,
     allow_private: bool,
+    pub codes: Codes,
 }
 
 impl Registry {
@@ -90,6 +92,7 @@ impl Registry {
             now,
             m,
             allow_private: cfg.allow_private,
+            codes: Codes::none(),
         }
     }
 
@@ -147,13 +150,21 @@ impl Registry {
             return refuse("bad", "This relay speaks version 1 of the registration.");
         }
         if !self.key_ok(&lim, &req.key) {
-            if req.key.is_empty() {
-                return refuse(
-                    "key",
-                    "This relay needs an access key from whoever runs it.",
-                );
+            match self.codes.admits(&req.key, &server) {
+                Verdict::In => {}
+                Verdict::Full => {
+                    return refuse(
+                        "full",
+                        "This relay code has let in as many servers as it may. Ask for a code of your own.",
+                    );
+                }
+                Verdict::Unknown => {
+                    return refuse(
+                        "key",
+                        "This relay code was taken back. Ask whoever runs the relay for a new one.",
+                    );
+                }
             }
-            return refuse("key", "That access key isn't one this relay knows.");
         }
         if let Err(after) = self.tries.allow_or(&format!("id:{server}")) {
             return busy(after);
@@ -190,6 +201,9 @@ impl Registry {
                     "This relay takes no more servers from your address.",
                 );
             }
+        }
+        if let Some(u) = self.m.usage.get(&server) {
+            u.blocked.store(false, std::sync::atomic::Ordering::Relaxed);
         }
         servers.insert(
             server,
@@ -266,6 +280,27 @@ impl Registry {
     /// Takes the blocked set as it was kept (at start).
     pub fn set_blocked(&self, list: impl IntoIterator<Item = PeerId>) {
         *self.blocked.lock().unwrap() = list.into_iter().collect();
+    }
+
+    /// Takes a code back: the servers it let in are dropped now, and what they have open ends. `false` when there is
+    /// no such code.
+    pub fn take_back(&self, id: &str) -> Result<bool, String> {
+        let Some(gone) = self.codes.take_back(id)? else {
+            return Ok(false);
+        };
+        let mut servers = self.servers.lock().unwrap();
+        for server in &gone {
+            servers.remove(server);
+            self.m
+                .usage
+                .of(server)
+                .blocked
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.m
+            .servers
+            .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
+        Ok(true)
     }
 
     /// How many servers are registered now.

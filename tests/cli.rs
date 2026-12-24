@@ -28,21 +28,6 @@ fn run(dir: &std::path::Path, args: &[&str]) -> (i32, String) {
 }
 
 #[test]
-fn key_prints_24_random_bytes_as_base64url() {
-    let d = tempfile::tempdir().unwrap();
-    let (code, a) = run(d.path(), &["key"]);
-    let (_, b) = run(d.path(), &["key"]);
-    assert_eq!(code, 0);
-    assert_eq!(a.trim().len(), 32);
-    assert!(
-        a.trim()
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    );
-    assert_ne!(a, b);
-}
-
-#[test]
 fn id_creates_the_identity_once_and_repeats_it() {
     let d = tempfile::tempdir().unwrap();
     let (c1, a) = run(d.path(), &["id"]);

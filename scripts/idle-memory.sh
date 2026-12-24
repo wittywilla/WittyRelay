@@ -11,7 +11,7 @@ bin="${CARGO_TARGET_DIR:-target}/release/wittyrelay"
 dir="$(mktemp -d)"
 trap 'kill "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 WITTYRELAY_DATA_DIR="$dir" WITTYRELAY_PORT=14001 WITTYRELAY_HTTP=127.0.0.1:18080 \
-  WITTYRELAY_ADMIN=127.0.0.1:18081 WITTYRELAY_KEYS="idle-memory-test-key-0123456789" \
+  WITTYRELAY_ADMIN=127.0.0.1:18081 \
   "$bin" >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 50); do

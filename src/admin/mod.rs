@@ -65,6 +65,26 @@ pub trait Source: Send + Sync {
     fn block(&self, _id: &str, _block: bool) -> Result<(), String> {
         Err("this relay can't stop serving a server".into())
     }
+
+    /// The codes given out.
+    fn codes(&self) -> Vec<crate::codes::Listed> {
+        Vec::new()
+    }
+
+    /// The text of the code with this ID.
+    fn code(&self, _id: &str) -> Result<String, String> {
+        Err("There is no such code.".into())
+    }
+
+    /// Makes a code and returns its ID.
+    fn make_code(&self, _name: &str, _servers: u32) -> Result<String, String> {
+        Err("This relay can't make codes.".into())
+    }
+
+    /// Takes a code back: the servers that came in with it are cut off.
+    fn take_back(&self, _id: &str) -> Result<(), String> {
+        Err("There is no such code.".into())
+    }
 }
 
 impl Source for crate::service::Relay {
@@ -82,6 +102,29 @@ impl Source for crate::service::Relay {
 
     fn block(&self, id: &str, block: bool) -> Result<(), String> {
         self.core.block(id, block)
+    }
+
+    fn codes(&self) -> Vec<crate::codes::Listed> {
+        self.core.registry.codes.list()
+    }
+
+    fn code(&self, id: &str) -> Result<String, String> {
+        self.core.code(Some(id)).map(|(_, code)| code)
+    }
+
+    fn make_code(&self, name: &str, servers: u32) -> Result<String, String> {
+        self.core
+            .registry
+            .codes
+            .make(name, servers)
+            .map(|(id, _)| id)
+    }
+
+    fn take_back(&self, id: &str) -> Result<(), String> {
+        match self.core.registry.take_back(id)? {
+            true => Ok(()),
+            false => Err("There is no such code.".into()),
+        }
     }
 }
 
@@ -325,7 +368,8 @@ impl Server {
         let methods: &[&str] = match path {
             "/" | "/status" | "/health" | "/connect" | "/api/status" | "/favicon.ico" => &["GET"],
             "/setup" | "/login" | "/settings" => &["GET", "POST"],
-            "/logout" | "/password" | "/servers/block" | "/servers/unblock" => &["POST"],
+            "/logout" | "/password" | "/codes/new" | "/codes/take-back" | "/servers/block"
+            | "/servers/unblock" => &["POST"],
             p if p.starts_with("/assets/") => &["GET"],
             _ => return Resp::error(404, "404 page not found"),
         };
@@ -358,6 +402,8 @@ impl Server {
                     "/settings" if post => self.settings_post(req, &c),
                     "/settings" => self.settings_page(req, &c),
                     "/password" => self.password_post(req, &c).await,
+                    "/codes/new" => self.code_new(req, &c),
+                    "/codes/take-back" => self.code_take_back(req, &c),
                     "/servers/block" => self.server_post(req, &c, true),
                     "/servers/unblock" => self.server_post(req, &c, false),
                     "/api/status" => self.api_status(),
