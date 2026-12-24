@@ -288,8 +288,19 @@ impl Registry {
         let Some(gone) = self.codes.take_back(id)? else {
             return Ok(false);
         };
+        self.cut_off(&gone);
+        Ok(true)
+    }
+
+    /// Takes these codes and no others from now on. Servers whose code is gone are dropped as [`Self::take_back`]
+    /// drops them.
+    pub fn give_codes(&self, given: Vec<crate::codes::Given>) {
+        self.cut_off(&self.codes.give(given));
+    }
+
+    fn cut_off(&self, gone: &[PeerId]) {
         let mut servers = self.servers.lock().unwrap();
-        for server in &gone {
+        for server in gone {
             servers.remove(server);
             self.m
                 .usage
@@ -300,7 +311,6 @@ impl Registry {
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
-        Ok(true)
     }
 
     /// How many servers are registered now.

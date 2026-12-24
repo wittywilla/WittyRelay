@@ -57,8 +57,24 @@ pub enum Verdict {
     Full,
 }
 
+/// A code that is kept elsewhere: by the server this relay is built into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    pub id: String,
+    /// The access key in the code, as [`key_text`] writes it. Secret.
+    pub key: String,
+    /// How many servers it lets in.
+    pub most: u32,
+    /// The servers that came in with it.
+    pub servers: Vec<PeerId>,
+}
+
+/// Told the code's ID and the server, when a server comes in with a code for the first time.
+pub type Joined = Box<dyn Fn(&str, &PeerId) + Send + Sync>;
+
 pub struct Codes {
     path: Option<PathBuf>,
+    joined: Option<Joined>,
     list: Mutex<Vec<Kept>>,
 }
 
@@ -75,6 +91,7 @@ impl Codes {
         };
         Ok(Codes {
             path: Some(path),
+            joined: None,
             list: Mutex::new(list),
         })
     }
@@ -83,8 +100,52 @@ impl Codes {
     pub fn none() -> Codes {
         Codes {
             path: None,
+            joined: None,
             list: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Codes that someone else keeps, who is told which servers come in with them.
+    pub fn told(joined: Joined) -> Codes {
+        Codes {
+            joined: Some(joined),
+            ..Codes::none()
+        }
+    }
+
+    /// Takes these codes and no others from now on. Returns the servers that no code lets in any more.
+    pub fn give(&self, given: Vec<Given>) -> Vec<PeerId> {
+        let next: Vec<Kept> = given
+            .into_iter()
+            .map(|g| Kept {
+                id: g.id,
+                name: String::new(),
+                key: g.key,
+                made: 0,
+                most: g.most,
+                servers: g.servers.iter().map(ToString::to_string).collect(),
+            })
+            .collect();
+        let mut list = self.list.lock().unwrap();
+        // One that came in a moment ago may not be in what was given yet: it stays while its code does.
+        let mut next = next;
+        for kept in &mut next {
+            let before = list.iter().find(|k| k.id == kept.id && k.key == kept.key);
+            for server in before.into_iter().flat_map(|k| &k.servers) {
+                if !kept.servers.contains(server) {
+                    kept.servers.push(server.clone());
+                }
+            }
+        }
+        let still = |s: &String| next.iter().any(|k| k.servers.contains(s));
+        let gone = list
+            .iter()
+            .flat_map(|k| &k.servers)
+            .filter(|s| !still(s))
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        *list = next;
+        gone
     }
 
     fn keep(&self, list: &[Kept]) -> Result<(), String> {
@@ -194,7 +255,7 @@ impl Codes {
     }
 
     /// Whether this key lets this server in; the server is remembered with the code.
-    pub fn admits(&self, key: &str, server: &PeerId) -> Verdict {
+    pub fn admits(&self, key: &str, peer: &PeerId) -> Verdict {
         let mut list = self.list.lock().unwrap();
         // Every code is looked at, so that how long it takes says nothing.
         let mut found = None;
@@ -206,12 +267,15 @@ impl Codes {
         let Some(i) = found else {
             return Verdict::Unknown;
         };
-        let server = server.to_string();
+        let server = peer.to_string();
         if list[i].servers.contains(&server) {
             return Verdict::In;
         }
         if list[i].servers.len() >= list[i].most as usize {
             return Verdict::Full;
+        }
+        if let Some(joined) = &self.joined {
+            joined(&list[i].id, peer);
         }
         list[i].servers.push(server);
         // A disk that is full keeps nobody out: the server is counted again after a restart.
