@@ -6,9 +6,9 @@ all in namespaces of their own on one Linux computer. Counts what goes through t
     export RELAY=target/release/wittyrelay PAGE=<folder build.sh wrote> OUT=/tmp/out CHROME=<chromium>
     export HOME_TRY=<server>/target/release/examples/p2p-home HELPER=<server>/target/release/wittymediaserver-connect
     unshare -Urnmp --fork --mount-proc --kill-child python3 testbed/web/try.py [public] [strict] [ms=20] [rate=50mbit]
-        [loss=0.1%] [big=30000000]
+        [loss=0.1%] [big=30000000] [link]
 
-public: a relay for everybody, which only introduces. strict: routers that give every connection another port, so that no
+link: comes in with an invitation link instead of a file. public: a relay for everybody, which only introduces. strict: routers that give every connection another port, so that no
 straight way exists. ms, rate, loss: of each router's line, each way.
 """
 import subprocess as sp, json, time, os, sys, threading, queue, shutil
@@ -46,14 +46,14 @@ def ask(t,w):
     h.stdin.write(t+"\n"); h.stdin.flush()
     while True:
         l=q.get(timeout=30)
-        if l.startswith(w+" "): return json.loads(l.split(" ",1)[1])
+        if l.startswith(w+" "): rest=l.split(" ",1)[1].strip(); return rest if w=="invite" else json.loads(rest)
 try:
     for i in range(40):
         time.sleep(1); s=ask("status","status")
         if s["relays"]==["ok"]: break
     print("server:",s["relays"],s["verdict"],"after",i+1,"s"); time.sleep(3)
-    f=ask("file open","file"); a=count()
-    x=sp.run(en("b").split()+[os.environ.get("NODE","node"),HERE+"/browser.mjs",PAGE,HERE+"/page.js"],env={**os.environ,"ARGS":json.dumps({"file":f["file"],"password":f["password"],"big":big,"BIG":200<<20}),"T":"40"},text=True,capture_output=True)
+    f=ask("file open","file"); link=ask("invite","invite") if "link" in sys.argv else ""; a=count()
+    x=sp.run(en("b").split()+[os.environ.get("NODE","node"),HERE+"/browser.mjs",PAGE,HERE+"/page.js"],env={**os.environ,"ARGS":json.dumps({"link":link,"file":f["file"],"password":f["password"],"big":big,"BIG":200<<20}),"T":"40"},text=True,capture_output=True)
     b=count(); 
     try: print("\n".join(json.loads(x.stdout[x.stdout.index("["):])))
     except Exception: print(x.stdout[-3000:],x.stderr[-500:])

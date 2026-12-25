@@ -209,6 +209,21 @@ pub fn read_file(bytes: &[u8], password: Option<String>) -> Result<String, JsErr
     json(&read.unwrap_or_else(|e: Bad| Read::Bad(format!("{e:?}"))))
 }
 
+/// Reads an invitation link, as text or from a QR code: `wittymedia://p2p/…`, or any address with `#p2p/…` at its end,
+/// whose host never gets to see that part. The answer is the same JSON as [`read_file`]'s: `contents` with `server`,
+/// `addrs` and `invite`, or `bad`.
+#[wasm_bindgen]
+pub fn read_link(text: &str) -> Result<String, JsError> {
+    json(&match wittyrelay_code::link::read(text) {
+        Ok(link) => serde_json::json!({ "contents": {
+            "server": { "id": link.server, "name": link.name },
+            "addrs": link.addrs,
+            "invite": { "secret": link.secret },
+        }}),
+        Err(why) => serde_json::json!({ "bad": why }),
+    })
+}
+
 /// Shows an invitation, which puts the key `seed` on the server's list. The answer is JSON; when its `reason` is
 /// `waiting`, somebody was asked, and it is shown again a little later.
 #[wasm_bindgen]

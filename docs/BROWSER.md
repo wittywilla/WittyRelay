@@ -48,6 +48,9 @@ a.status; a.headers                                    // names and values in tu
 for (let piece; (piece = await a.next()); ) …          // await a.stop() when nobody wants the rest
 ```
 
+- `read_link(text)` reads an invitation link or the text of a QR code, with the same answer as `read_file`:
+  `wittymedia://p2p/…`, or any address that ends in `#p2p/…`, a part browsers never send to the host. `NotForBrowsers` means
+  that the link names no way a browser could take.
 - `read_file` with a password takes 64 MiB and a moment: call it in a worker.
 - `way.way(id)` says how the server is reached now, and nothing once the connection is gone. Then `connect` again.
 - While it changes from the relay to a straight way, new requests wait for a moment, and one that takes longer than two
