@@ -1,0 +1,23 @@
+# libp2p's plain streams (libp2p-stream 0.5.0-alpha, MIT), which take the best connection there is: see README.md.
+[package]
+name = "wittyrelay-stream"
+description = "libp2p's plain streams, over the best connection there is"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+publish = false
+
+[lib]
+name = "libp2p_stream"
+
+[dependencies]
+futures = "0.3"
+libp2p-core = "0.44"
+libp2p-identity = { version = "0.3", features = ["peerid"] }
+libp2p-swarm = "0.48"
+tracing = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"

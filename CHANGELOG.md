@@ -14,6 +14,8 @@
   back when asked, and only at the address the server itself is connected from.
 - **One port, 443, for everything:** UDP for speed, and TCP that is TLS from its first byte for hotels, offices and schools that let nothing else out.
 - **Films keep their speed on lines that lose packets**, such as Wi-Fi and mobile networks, and a connection goes on when the server's address changes. The QUIC transport is ours for that: `quic/`.
+- **Of several connections, the best is used:** straight over UDP before TCP, and either before the relay. libp2p takes any
+  of them, and a film could crawl beside a better one. Many streams are asked for at once, too: `stream/`.
 - **After a restart, servers and devices know at once** that their old connections are gone.
 - **`testbed/run`** tries the real programs over 24 simulated networks and says what connects.
 - **Easier to run your own.** `docker compose up` builds and starts it, the plain program keeps its data in your own folder, and an access key is made on the first start when none is named.
