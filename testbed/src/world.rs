@@ -383,6 +383,21 @@ impl World {
         ))
     }
 
+    /// Somebody opens a port by hand in the router's settings, to the computer it is for.
+    pub fn open_port(&self, gate: usize, port: u16, to: Ipv4Addr) -> io::Result<()> {
+        let name = self.lock().gates[gate].name.clone();
+        sh(&format!(
+            "ip netns exec {name} nft -f - <<'NFT'\n\
+             table ip byhand {{\n\
+              chain pre {{\n\
+               type nat hook prerouting priority dstnat;\n\
+               iifname \"wan\" meta l4proto {{ tcp, udp }} th dport {port} dnat to {to}\n\
+              }}\n\
+             }}\n\
+             insert rule inet gate forward ct status dnat accept\nNFT\n"
+        ))
+    }
+
     /// What every router saw, for finding out why a row is slow.
     pub fn describe(&self) -> String {
         let spaces: Vec<String> = {
