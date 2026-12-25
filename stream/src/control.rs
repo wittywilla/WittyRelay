@@ -13,7 +13,11 @@ use futures::{
 use libp2p_identity::PeerId;
 use libp2p_swarm::{Stream, StreamProtocol};
 
-use crate::{AlreadyRegistered, handler::NewStream, shared::Shared};
+use crate::{
+    AlreadyRegistered,
+    handler::NewStream,
+    shared::{Incoming, Shared},
+};
 
 /// A (remote) control for opening new streams and registration of inbound protocols.
 ///
@@ -62,6 +66,12 @@ impl Control {
             .map_err(|e| io::Error::new(io::ErrorKind::ConnectionReset, e))??;
 
         Ok(stream)
+    }
+
+    /// Sends new streams to `peer` through a relay while there is a connection through one, or takes the best again.
+    /// For when a straight connection turns out to be slower.
+    pub fn prefer_relay(&self, peer: PeerId, on: bool) {
+        Shared::lock(&self.shared).prefer_relay(peer, on);
     }
 
     /// Accept inbound streams for the provided protocol.
@@ -116,12 +126,17 @@ impl std::error::Error for OpenStreamError {
 /// A handle to inbound streams for a particular protocol.
 #[must_use = "Streams do nothing unless polled."]
 pub struct IncomingStreams {
-    receiver: mpsc::Receiver<(PeerId, Stream)>,
+    receiver: mpsc::Receiver<Incoming>,
 }
 
 impl IncomingStreams {
-    pub(crate) fn new(receiver: mpsc::Receiver<(PeerId, Stream)>) -> Self {
+    pub(crate) fn new(receiver: mpsc::Receiver<Incoming>) -> Self {
         Self { receiver }
+    }
+
+    /// The next stream, and whether it came through a relay.
+    pub async fn next_with_way(&mut self) -> Option<(PeerId, Stream, bool)> {
+        self.receiver.next().await
     }
 }
 
@@ -129,6 +144,6 @@ impl futures::Stream for IncomingStreams {
     type Item = (PeerId, Stream);
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_next_unpin(cx)
+        (self.receiver.poll_next_unpin(cx)).map(|next| next.map(|(peer, stream, _)| (peer, stream)))
     }
 }

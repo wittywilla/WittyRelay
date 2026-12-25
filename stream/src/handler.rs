@@ -11,7 +11,7 @@ use futures::{
 };
 use libp2p_identity::PeerId;
 use libp2p_swarm::{
-    self as swarm, ConnectionHandler, Stream, StreamProtocol,
+    self as swarm, ConnectionHandler, ConnectionId, Stream, StreamProtocol,
     handler::{ConnectionEvent, DialUpgradeError, FullyNegotiatedInbound, FullyNegotiatedOutbound},
 };
 
@@ -21,6 +21,7 @@ use crate::{OpenStreamError, shared::Shared, upgrade::Upgrade};
 const AT_ONCE: usize = 100;
 
 pub struct Handler {
+    connection: ConnectionId,
     remote: PeerId,
     shared: Arc<Mutex<Shared>>,
 
@@ -31,6 +32,7 @@ pub struct Handler {
 
 impl Handler {
     pub(crate) fn new(
+        connection: ConnectionId,
         remote: PeerId,
         shared: Arc<Mutex<Shared>>,
         receiver: mpsc::Receiver<NewStream>,
@@ -39,6 +41,7 @@ impl Handler {
             shared,
             receiver,
             asking: 0,
+            connection,
             remote,
         }
     }
@@ -102,7 +105,12 @@ impl ConnectionHandler for Handler {
                 protocol: (stream, protocol),
                 info: (),
             }) => {
-                Shared::lock(&self.shared).on_inbound_stream(self.remote, stream, protocol);
+                Shared::lock(&self.shared).on_inbound_stream(
+                    self.connection,
+                    self.remote,
+                    stream,
+                    protocol,
+                );
             }
             ConnectionEvent::FullyNegotiatedOutbound(FullyNegotiatedOutbound {
                 protocol: (stream, _),

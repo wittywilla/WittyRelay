@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     io,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -36,13 +36,19 @@ impl Way {
 /// How many streams may wait to be fetched for one protocol; more are dropped.
 const WAITING: usize = 256;
 
+/// A stream that came in: from whom, itself, and whether through a relay.
+pub(crate) type Incoming = (PeerId, Stream, bool);
+
 pub(crate) struct Shared {
     /// Tracks the supported inbound protocols created via
     /// [`Control::accept`](crate::Control::accept).
     ///
     /// For each [`StreamProtocol`], we hold the [`mpsc::Sender`] corresponding to the
     /// [`mpsc::Receiver`] in [`IncomingStreams`].
-    supported_inbound_protocols: HashMap<StreamProtocol, mpsc::Sender<(PeerId, Stream)>>,
+    supported_inbound_protocols: HashMap<StreamProtocol, mpsc::Sender<Incoming>>,
+
+    /// Peers whose streams go through a relay while there is a connection through one.
+    by_relay: HashSet<PeerId>,
 
     connections: HashMap<ConnectionId, (PeerId, Way)>,
     senders: HashMap<ConnectionId, mpsc::Sender<NewStream>>,
@@ -71,6 +77,7 @@ impl Shared {
             senders: Default::default(),
             pending_channels: Default::default(),
             supported_inbound_protocols: Default::default(),
+            by_relay: Default::default(),
         }
     }
 
@@ -100,14 +107,25 @@ impl Shared {
         self.supported_inbound_protocols.keys().cloned().collect()
     }
 
+    pub(crate) fn prefer_relay(&mut self, peer: PeerId, on: bool) {
+        if on {
+            self.by_relay.insert(peer);
+        } else {
+            self.by_relay.remove(&peer);
+        }
+    }
+
     pub(crate) fn on_inbound_stream(
         &mut self,
+        conn: ConnectionId,
         remote: PeerId,
         stream: Stream,
         protocol: StreamProtocol,
     ) {
+        let relayed = matches!(self.connections.get(&conn), Some((_, Way::Relayed)));
         match self.supported_inbound_protocols.entry(protocol.clone()) {
-            Entry::Occupied(mut entry) => match entry.get_mut().try_send((remote, stream)) {
+            Entry::Occupied(mut entry) => match entry.get_mut().try_send((remote, stream, relayed))
+            {
                 Ok(()) => {}
                 Err(e) if e.is_full() => {
                     tracing::debug!(%protocol, "Channel is full, dropping inbound stream");
@@ -149,11 +167,12 @@ impl Shared {
     }
 
     pub(crate) fn sender(&mut self, peer: PeerId) -> mpsc::Sender<NewStream> {
+        let by_relay = self.by_relay.contains(&peer);
         let maybe_sender = self
             .connections
             .iter()
             .filter(|(_, (p, _))| *p == peer)
-            .max_by_key(|(c, (_, way))| (*way, **c))
+            .max_by_key(|(c, (_, way))| (by_relay && *way == Way::Relayed, *way, **c))
             .and_then(|(c, _)| self.senders.get(c));
 
         match maybe_sender {

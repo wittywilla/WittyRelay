@@ -402,6 +402,15 @@ impl World {
         ))
     }
 
+    /// Lets no more than so many kilobytes a second through to an address outside; the rest is lost.
+    pub fn slow(&self, gate: usize, to: Ipv4Addr, kbytes: u32) -> io::Result<()> {
+        let name = self.lock().gates[gate].name.clone();
+        sh(&format!(
+            "ip netns exec {name} nft insert rule inet gate forward ip daddr {to} \
+             limit rate over {kbytes} kbytes/second burst 60 kbytes drop"
+        ))
+    }
+
     /// What every router saw, for finding out why a row is slow.
     pub fn describe(&self) -> String {
         let spaces: Vec<String> = {
