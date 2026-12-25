@@ -74,6 +74,8 @@ enum Then {
     Sleeps(u64),
     /// Once the server knows that nobody can reach it, somebody opens its port in the router by hand.
     PortOpened,
+    /// The home's router is only there some time after the server, as after a power cut.
+    RouterLater,
 }
 
 struct Row {
@@ -118,6 +120,13 @@ const ROWS: &[Row] = &[
         away: Net::Mobile,
         relay: Relay::None,
         then: Then::Nothing,
+    },
+    Row {
+        name: "the same, the router starts after the server",
+        home: Net::Home,
+        away: Net::Mobile,
+        relay: Relay::None,
+        then: Then::RouterLater,
     },
     row(
         "home router - home router",
@@ -837,8 +846,13 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     {
         done.words = "server never got onto the relay".into();
     } else if row.relay == Relay::None {
+        let late = row.then == Then::RouterLater;
+        if let (true, Some(gate)) = (late, home_gate) {
+            sleep(Duration::from_secs(8)).await;
+            world.opener(gate)?;
+        }
         server
-            .hears(Duration::from_secs(6), |v| {
+            .hears(Duration::from_secs(if late { 90 } else { 6 }), |v| {
                 v["type"] == "addrs"
                     && v["addrs"].to_string().contains(if row.home == Net::Open {
                         "91.1.1.2"
@@ -939,7 +953,7 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     if tools.keep {
         std::fs::write(dir.join("network.txt"), world.describe())?;
     }
-    if row.then == Then::Nothing {
+    if matches!(row.then, Then::Nothing | Then::RouterLater) {
         return Ok(done);
     }
     if row.then == Then::PortOpened {
@@ -971,7 +985,7 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let broken = Instant::now();
     let mut steps: Vec<(&str, Instant)> = Vec::new();
     match row.then {
-        Then::Nothing | Then::PortOpened => {}
+        Then::Nothing | Then::PortOpened | Then::RouterLater => {}
         Then::Moves(_) => {
             if let Some((v4, v6, gate)) = next {
                 world.joins(away, v4, v6, gate)?;
@@ -1128,10 +1142,11 @@ async fn main() -> std::io::Result<()> {
             },
         };
         let secs = |v: Option<f64>| v.map_or("-".into(), |v| format!("{v:.1} s"));
-        let ok = done.picture.is_some() && (row.then == Then::Nothing || done.gap.is_some());
+        let ok = done.picture.is_some()
+            && (matches!(row.then, Then::Nothing | Then::RouterLater) || done.gap.is_some());
         all += 1;
         works += usize::from(ok);
-        let then = if row.then == Then::Nothing {
+        let then = if matches!(row.then, Then::Nothing | Then::RouterLater) {
             String::new()
         } else {
             format!("{} {}", secs(done.gap), done.after)
