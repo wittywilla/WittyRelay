@@ -15,5 +15,8 @@ for (let round = 1; round <= 3; round++) {
     const a = await w.ask(A.id, 'GET', '/big?' + A.bytes, [], undefined); await a.next(); await a.stop(); say('stopped; then', await get(100))
   } catch (e) { say('failed', e.message) }
   w.leave(A.id)
+  // The same page after a phone had put it to sleep: left and joined again.
+  try { say('again', await w.connect(A.id, [A.addr]), await (async () => { const a = await w.ask(A.id, 'GET', '/big?100', [], undefined); return (await a.next())?.length })()) } catch (e) { say('again failed', e.message) }
+  w.leave(A.id)
 }
 return log
