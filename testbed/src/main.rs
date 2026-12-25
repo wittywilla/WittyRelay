@@ -1015,7 +1015,11 @@ async fn main() -> std::io::Result<()> {
     ));
     let mut tasks = Vec::new();
     for (i, row) in ROWS.iter().enumerate() {
-        if !only.is_empty() && !only.iter().any(|o| row.name.contains(o.as_str())) {
+        if !only.is_empty()
+            && !only
+                .iter()
+                .any(|o| row.name.to_lowercase().contains(o.as_str()))
+        {
             continue;
         }
         let (tools, at_once) = (tools.clone(), at_once.clone());
