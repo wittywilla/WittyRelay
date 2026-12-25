@@ -962,14 +962,23 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
         }
         return Ok(done);
     }
+    // The other network is there before the device goes to it.
+    let next = match row.then {
+        Then::Moves(to) => Some(build(&world, to, 2, 2)?),
+        _ => None,
+    };
     let _ = get(&at, port, &secret, PIECE, Duration::from_secs(10)).await;
     let broken = Instant::now();
+    let mut steps: Vec<(&str, Instant)> = Vec::new();
     match row.then {
         Then::Nothing | Then::PortOpened => {}
-        Then::Moves(to) => {
-            let (v4, v6, gate) = build(&world, to, 2, 2)?;
-            world.joins(away, v4, v6, gate)?;
+        Then::Moves(_) => {
+            if let Some((v4, v6, gate)) = next {
+                world.joins(away, v4, v6, gate)?;
+            }
+            steps.push(("joined", Instant::now()));
             sleep(Duration::from_millis(300)).await;
+            steps.push(("the program is told", Instant::now()));
             // As the phone's system says it to the app.
             device.say(&json!({"type": "networkChanged"})).await;
         }
@@ -1018,10 +1027,31 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
             gap = gap.max(last.elapsed().as_secs_f64());
             last = Instant::now();
             good += 1;
+            if good == 1 {
+                steps.push(("a piece came", last));
+            }
             sleep(Duration::from_millis(PIECE * 8 / FILM_KBPS / 4)).await;
         } else {
             good = 0;
             sleep(Duration::from_millis(100)).await;
+        }
+    }
+    if std::env::var_os("STEPS").is_some() {
+        // What happened when, in milliseconds since the network went.
+        let since = |at: Instant| at.saturating_duration_since(broken).as_millis();
+        let mut all: Vec<(u128, String)> = steps
+            .iter()
+            .map(|(what, at)| (since(*at), (*what).to_owned()))
+            .collect();
+        for (at, v) in device.said.borrow().iter().filter(|(at, _)| *at > broken) {
+            all.push((
+                since(*at),
+                format!("{} {}", v["type"], v["path"]).replace('"', ""),
+            ));
+        }
+        all.sort();
+        for (at, what) in all.iter().take(14) {
+            eprintln!("{:<34} {at:>6} ms  {what}", row.name);
         }
     }
     done.after = device.path();
