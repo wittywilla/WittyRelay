@@ -1,0 +1,30 @@
+# The other end of a browser's connection: libp2p's WebRTC Direct, on the port QUIC already uses.
+[package]
+name = "wittyrelay-web"
+description = "libp2p's WebRTC Direct for browsers, sharing QUIC's port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The signature of STUN messages, with what str0m uses anyway.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+bytes = "1"
+futures = "0.3"
+if-watch = { version = "3.2", features = ["tokio"] }
+libp2p-core = "0.44"
+libp2p-identity = "0.3"
+# The framing of streams and the Noise handshake, the same code as in the browser.
+libp2p-webrtc-utils = "0.5"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time", "sync", "macros"] }
+tracing = "0.1"
+wittyrelay-quic = { path = "../quic" }

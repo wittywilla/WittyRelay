@@ -69,6 +69,9 @@ pub struct Config {
     /// Libp2p identity of the node.
     keypair: libp2p_identity::Keypair,
 
+    /// Where a listener's socket goes for what it receives that isn't QUIC.
+    pub(crate) share: Option<futures::channel::mpsc::UnboundedSender<crate::shared::Shared>>,
+
     /// Parameters governing MTU discovery. See [`MtuDiscoveryConfig`] for details.
     mtu_discovery_config: Option<MtuDiscoveryConfig>,
 }
@@ -97,8 +100,18 @@ impl Config {
             // Ensure that one stream is not consuming the whole connection.
             max_stream_data: 10_000_000,
             keypair: keypair.clone(),
+            share: None,
             mtu_discovery_config: Some(Default::default()),
         }
+    }
+
+    /// Shares the port of every listener: see [`crate::shared`].
+    pub fn share_port(
+        mut self,
+        with: futures::channel::mpsc::UnboundedSender<crate::shared::Shared>,
+    ) -> Self {
+        self.share = Some(with);
+        self
     }
 
     /// Set the upper bound to the max UDP payload size that MTU discovery will search for.
@@ -139,6 +152,7 @@ impl From<Config> for QuinnConfig {
             handshake_timeout: _,
             keypair,
             mtu_discovery_config,
+            share: _,
         } = config;
         let mut transport = quinn::TransportConfig::default();
         // Disable uni-directional streams.
@@ -182,6 +196,9 @@ impl From<Config> for QuinnConfig {
             }
             _ => quinn::EndpointConfig::default(),
         };
+
+        // Every packet must be known by its first byte, for the port may be shared with WebRTC (RFC 9443).
+        endpoint_config.grease_quic_bit(false);
 
         if !support_draft_29 {
             endpoint_config.supported_versions(vec![1]);

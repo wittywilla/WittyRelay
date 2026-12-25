@@ -33,6 +33,7 @@ mod congestion;
 mod connection;
 mod hole_punching;
 mod provider;
+pub mod shared;
 mod transport;
 
 use std::net::SocketAddr;

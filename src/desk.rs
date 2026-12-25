@@ -30,6 +30,7 @@ use crate::util::system_clock;
 const REMEMBERED: usize = 50;
 
 pub struct Desk {
+    web: String,
     cfg: Mutex<Config>,
     m: Arc<Metrics>,
     registry: Arc<Registry>,
@@ -76,6 +77,8 @@ pub struct Happened {
 pub struct Opening {
     /// What servers are told it is called.
     pub name: String,
+    /// The hash of the certificate browsers know the node by; empty when none come in.
+    pub web: String,
     pub limits: Limits,
     /// Take servers on private networks too (tests).
     pub allow_private: bool,
@@ -118,6 +121,7 @@ impl Desk {
             cfg: Mutex::new(cfg),
             m,
             registry,
+            web: with.web,
             bw: Arc::default(),
             limits,
             pacer,
@@ -199,7 +203,10 @@ impl Desk {
     }
 
     pub fn offer(&self) -> Offer {
-        offer_of(&self.cfg.lock().unwrap())
+        Offer {
+            web: self.web.clone(),
+            ..offer_of(&self.cfg.lock().unwrap())
+        }
     }
 
     /// Another name and other limits, from now on; what is open keeps those it began with.

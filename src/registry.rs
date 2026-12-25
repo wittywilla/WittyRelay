@@ -67,12 +67,19 @@ pub trait Acl: Send + Sync {
     fn allow_connect(&self, src: &PeerId, dest: &PeerId) -> bool;
     /// `src` is there only to show an invitation, or the relay only introduces: it gets the tight limits.
     fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool;
+    /// Web pages only meet this server here: the relay is for everybody, and its owner gave the server no code.
+    fn pages_only_introduced(&self, dest: &PeerId) -> bool;
+    /// Counts one such meeting, by where the page is and by server: whoever asks again and again hears no.
+    fn page_may_meet(&self, from: Option<IpAddr>, dest: &PeerId) -> bool;
 }
 
 pub struct Registry {
     pub servers: Mutex<HashMap<PeerId, Registration>>,
     lim: RwLock<RegistryLimits>,
     tries: Window,
+    /// Meetings of web pages with servers.
+    meetings: Window,
+    met: Window,
     blocked: Mutex<HashSet<PeerId>>,
     blocked_nets: Mutex<HashSet<IpAddr>>,
     /// Servers that were cut off and are still connected.
@@ -104,6 +111,8 @@ impl Registry {
                 4096,
                 now.clone(),
             ),
+            meetings: Window::new(20, Duration::from_secs(3600), 1 << 16, now.clone()),
+            met: Window::new(120, Duration::from_secs(3600), 1 << 16, now.clone()),
             now,
             m,
             allow_private: cfg.allow_private,
@@ -458,6 +467,21 @@ impl Acl for Registry {
             (s.invites.contains(src) && !s.devices.contains(src))
                 || (!s.by_code && self.public.introduces_only())
         })
+    }
+
+    fn page_may_meet(&self, from: Option<IpAddr>, dest: &PeerId) -> bool {
+        from.is_some_and(|ip| self.meetings.allow(&net_of(ip).to_string()))
+            && self.met.allow(&dest.to_string())
+    }
+
+    fn pages_only_introduced(&self, dest: &PeerId) -> bool {
+        self.public.get().on
+            && self
+                .servers
+                .lock()
+                .unwrap()
+                .get(dest)
+                .is_none_or(|s| !s.by_code)
     }
 }
 

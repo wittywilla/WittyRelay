@@ -210,6 +210,7 @@ pub fn offer_of(cfg: &Config) -> Offer {
         servers: l.servers,
         circuits: l.circuits,
         health: None,
+        web: String::new(),
         public: None,
     }
 }
@@ -300,6 +301,8 @@ pub struct Core {
     cfg: RwLock<Arc<Config>>,
     pub log: Logger,
     pub id: PeerId,
+    /// The hash of the certificate browsers know it by.
+    web_hash: String,
     pub m: Arc<Metrics>,
     pub registry: Arc<Registry>,
     pub table: Arc<ConnTable>,
@@ -340,6 +343,8 @@ impl Relay {
             cfg.port = kept_port(&cfg.data_dir);
         }
         let secure = crate::tls::transport(&key)?;
+        let (web, share, _) = crate::web::transport(&key)?;
+        let web_hash = crate::web::certhash(&key)?;
         let secret = key.derive_secret(b"wittyrelay public").unwrap_or([0; 32]);
         let m = Arc::new(Metrics::new());
         let mut registry = Registry::with_clock(&cfg, m.clone(), system_clock());
@@ -360,6 +365,8 @@ impl Relay {
             vec![
                 format!("/ip4/0.0.0.0/udp/{p}/quic-v1"),
                 format!("/ip6/::/udp/{p}/quic-v1"),
+                format!("/ip4/0.0.0.0/udp/{p}/webrtc-direct"),
+                format!("/ip6/::/udp/{p}/webrtc-direct"),
                 format!("/ip4/0.0.0.0/tcp/{p}/tls"),
                 format!("/ip6/::/tcp/{p}/tls"),
             ]
@@ -400,9 +407,11 @@ impl Relay {
                 yamux::Config::default,
             )
             .map_err(|e| e.to_string())?
-            .with_other_transport(crate::quic::transport)
+            .with_other_transport(|key| crate::quic::transport(key, Some(share)))
             .unwrap_or_else(|e| match e {})
             .with_other_transport(|_| secure)
+            .unwrap_or_else(|e| match e {})
+            .with_other_transport(|_| web)
             .unwrap_or_else(|e| match e {})
             .with_behaviour(|_| behaviour)
             .unwrap_or_else(|e| match e {})
@@ -429,6 +438,7 @@ impl Relay {
             cfg: RwLock::new(Arc::new(cfg)),
             log,
             id,
+            web_hash,
             m,
             registry,
             table,
@@ -1014,6 +1024,7 @@ impl Core {
     pub fn current_offer(&self) -> Offer {
         let mut o = offer_of(&self.cfg());
         o.health = Some(self.health());
+        o.web = self.web_hash.clone();
         o.public = self.registry.public.about();
         if o.public.is_some() {
             o.name = self.registry.public.get().name.clone();
