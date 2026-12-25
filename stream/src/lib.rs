@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright Protocol Labs and the rust-libp2p contributors, WittyWilla and contributors
+
 #![doc = include_str!("../README.md")]
 
 mod behaviour;

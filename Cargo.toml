@@ -89,10 +89,12 @@ memory-stats = "1"
 
 [[test]]
 name = "relay"
+path = "tests/relay.rs"
 required-features = ["web"]
 
 [[example]]
 name = "uidemo"
+path = "examples/uidemo.rs"
 required-features = ["web"]
 
 [dev-dependencies]

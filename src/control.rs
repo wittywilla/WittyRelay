@@ -50,6 +50,8 @@ pub async fn run(core: Arc<Core>, stop: Arc<Notify>) -> std::io::Result<()> {
             if !bool::from(shown) || !req.header("origin").is_empty() {
                 return Resp::error(403, "forbidden");
             }
+            // Right after the start its address isn't known yet, and a code holds that.
+            core.has_looked().await;
             let mut r = Resp::new(200);
             r.set("content-type", "application/json");
             r.body = answer(&core, &req).to_string().into_bytes();

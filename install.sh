@@ -150,13 +150,13 @@ open_ports() {
   sysctl -q -p /etc/sysctl.d/90-wittyrelay.conf >/dev/null 2>&1 || true
   for port in ${public:+80} 443 4001; do
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
-      ufw allow $port/tcp >/dev/null; ufw allow $port/udp >/dev/null
+      ufw allow "$port"/tcp >/dev/null; ufw allow "$port"/udp >/dev/null
     elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd -q --state 2>/dev/null; then
-      firewall-cmd -q --permanent --add-port=$port/tcp --add-port=$port/udp
-      firewall-cmd -q --add-port=$port/tcp --add-port=$port/udp
+      firewall-cmd -q --permanent --add-port="$port"/tcp --add-port="$port"/udp
+      firewall-cmd -q --add-port="$port"/tcp --add-port="$port"/udp
     fi
     # A computer already using 443 for a web site gets 4001; otherwise 443 is all there is to open.
-    [ $port = 80 ] || port_taken || break
+    [ "$port" = 80 ] || port_taken || break
   done
 }
 

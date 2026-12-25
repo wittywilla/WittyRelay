@@ -315,6 +315,8 @@ pub struct Core {
     listen: Mutex<Vec<Multiaddr>>,
     /// Where others find it.
     places: Mutex<Vec<Place>>,
+    /// It has looked where it is since it started.
+    looked: AtomicBool,
     ready: AtomicBool,
     stop: Notify,
     look_again: Notify,
@@ -450,6 +452,7 @@ impl Relay {
             hc: HealthCache::default(),
             listen: Mutex::new(vec![]),
             places: Mutex::new(vec![]),
+            looked: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             stop: Notify::new(),
             look_again: Notify::new(),
@@ -622,6 +625,7 @@ async fn look_once(core: &Core, tell: &tokio::sync::mpsc::Sender<Vec<Multiaddr>>
         let _ = tell.send(addrs.collect()).await;
     }
     *core.places.lock().unwrap() = places;
+    core.looked.store(true, Relaxed);
 }
 
 fn port_u16(port: i64) -> u16 {
@@ -632,6 +636,16 @@ impl Core {
     /// Where others find this relay. Empty while it isn't known.
     pub fn places(&self) -> Vec<Place> {
         self.places.lock().unwrap().clone()
+    }
+
+    /// Waits until the relay has looked where it is, which it does right after it starts.
+    pub async fn has_looked(&self) {
+        for _ in 0..200 {
+            if self.looked.load(Relaxed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// A relay code as text, with its ID: the one asked for, or the first.
