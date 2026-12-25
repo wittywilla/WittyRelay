@@ -75,6 +75,9 @@ pub struct Registry {
     tries: Window,
     blocked: Mutex<HashSet<PeerId>>,
     blocked_nets: Mutex<HashSet<IpAddr>>,
+    /// Servers that were cut off and are still connected.
+    parted: Mutex<Vec<PeerId>>,
+    parting: tokio::sync::Notify,
     now: Clock,
     m: Arc<Metrics>,
     allow_private: bool,
@@ -93,6 +96,8 @@ impl Registry {
             lim: RwLock::new(RegistryLimits::of(cfg)),
             blocked: Mutex::new(HashSet::new()),
             blocked_nets: Mutex::new(HashSet::new()),
+            parted: Mutex::new(Vec::new()),
+            parting: tokio::sync::Notify::new(),
             tries: Window::new(
                 cfg.limits.register_per_minute as usize,
                 Duration::from_secs(60),
@@ -294,6 +299,7 @@ impl Registry {
         let new = self.blocked.lock().unwrap().insert(server);
         let mut servers = self.servers.lock().unwrap();
         servers.remove(&server);
+        self.part(&[server]);
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
@@ -368,7 +374,24 @@ impl Registry {
         self.cut_off(&self.codes.give(given));
     }
 
+    fn part(&self, gone: &[PeerId]) {
+        self.parted.lock().unwrap().extend_from_slice(gone);
+        self.parting.notify_one();
+    }
+
+    /// Waits until servers are cut off, and says which: closing the connection tells them at once.
+    pub async fn parted(&self) -> Vec<PeerId> {
+        loop {
+            let gone = std::mem::take(&mut *self.parted.lock().unwrap());
+            if !gone.is_empty() {
+                return gone;
+            }
+            self.parting.notified().await;
+        }
+    }
+
     fn cut_off(&self, gone: &[PeerId]) {
+        self.part(gone);
         let mut servers = self.servers.lock().unwrap();
         for server in gone {
             servers.remove(server);
