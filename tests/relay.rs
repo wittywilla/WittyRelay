@@ -667,3 +667,101 @@ async fn an_invitations_key_gets_little_and_never_keeps_devices_out() {
         .expect("a device was kept out");
     drop((one, two));
 }
+
+/// A relay for everybody: no code, a puzzle first, an amount a month, slow after it, and only introductions once the
+/// whole relay had its month.
+#[tokio::test]
+async fn a_public_relay_holds_itself_to_amounts() {
+    use wittyrelay::public::{GB, Public};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.for_everybody = true;
+    cfg.limits.register_per_minute = 100;
+    cfg.data_dir = dir.path().display().to_string();
+    let r = start_relay(cfg).await;
+    let desk = &r.core.registry.public;
+    desk.bits.store(8, std::sync::atomic::Ordering::Relaxed);
+    let (srv, late, dev) = (node(2), node(3), node(4));
+    srv.serve_echo();
+    let res = srv.register(&r, &req("", &[dev.id])).await;
+    assert_eq!(res.reason, "key", "a relay that isn't public let one in");
+    let public = Public {
+        on: true,
+        name: "Example relay".into(),
+        contact: "relay@example.com".into(),
+        ..Public::default()
+    };
+    r.core.set_public(public.clone()).unwrap();
+
+    let mut ask = req("", &[dev.id]);
+    let res = srv.register(&r, &ask).await;
+    assert_eq!(res.reason, "puzzle", "{res:?}");
+    ask.proof = res.puzzle.unwrap().solve().unwrap().to_string();
+    let res = srv.register(&r, &ask).await;
+    assert!(res.ok, "{res:?}");
+    assert_eq!(res.standing.unwrap().most_mb, 10_000);
+    let about = res.offer.public.unwrap();
+    assert_eq!(about.contact, "relay@example.com");
+    // Somebody else's answer is no use.
+    assert_eq!(late.register(&r, &ask).await.reason, "puzzle");
+    srv.reserve(&r).await.unwrap();
+    dev.through(&r, srv.id, 64 << 10).await.unwrap();
+
+    // Its month is used up: slow, and its owner is told.
+    let used = r.core.m.usage.of(&srv.id);
+    used.bytes
+        .fetch_add(10 * GB, std::sync::atomic::Ordering::Relaxed);
+    r.core.registry.count();
+    assert!(used.is_slow());
+    let standing = srv.register(&r, &ask).await.standing.unwrap();
+    assert_eq!(standing.slow_kbps, 500);
+    let took = dev.through(&r, srv.id, 100 << 10).await.unwrap();
+    assert!(took > Duration::from_secs(1), "200 kB took {took:?}");
+
+    // One with a code is nobody's guest: no amount holds it.
+    let friend = node(5);
+    assert!(
+        friend
+            .register(&r, &req(TEST_KEY, &[]))
+            .await
+            .standing
+            .is_none()
+    );
+
+    // The whole relay's month is used up: a little to find each other, no film.
+    r.core
+        .set_public(Public {
+            total_gb: 5,
+            ..public.clone()
+        })
+        .unwrap();
+    assert!(desk.introduces_only());
+    dev.through(&r, srv.id, 10 << 10).await.unwrap();
+    assert!(dev.through(&r, srv.id, 2 << 20).await.is_err());
+
+    // No new ones; those it knows go on. Then nobody at all.
+    r.core
+        .set_public(Public {
+            closed: true,
+            ..public.clone()
+        })
+        .unwrap();
+    assert_eq!(late.register(&r, &req("", &[])).await.reason, "closed");
+    assert!(srv.register(&r, &ask).await.ok);
+    r.core
+        .set_public(Public {
+            stopped: true,
+            ..public
+        })
+        .unwrap();
+    assert!(dev.through(&r, srv.id, 1024).await.is_err());
+    assert_eq!(srv.register(&r, &ask).await.reason, "stopped");
+
+    // What was used is kept, and names nobody.
+    desk.keep();
+    let kept = std::fs::read_to_string(dir.path().join("month.json")).unwrap();
+    assert!(!kept.contains(&srv.id.to_string()) && !kept.contains("127.0.0.1"));
+    let again =
+        wittyrelay::public::PublicDesk::open(&dir.path().display().to_string(), b"k").unwrap();
+    assert!(again.used(&srv.id) >= 10 * GB);
+}

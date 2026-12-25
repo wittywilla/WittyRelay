@@ -9,6 +9,7 @@
 # It asks nothing. The same line again updates it, and keeps its codes. After `sudo sh -s --` it also takes:
 #   203.0.113.5          this computer's public address (or name), when it doesn't find it by itself
 #   --key KEY            the key of the first code, as WittyMediaServer puts it in the line it makes
+#   --public             a relay for everybody: it asks three things (docs/PUBLIC.md)
 #   --file wittyrelay    a program already on this computer, instead of downloading one
 #   --remove             takes everything away again, its codes too
 #
@@ -17,12 +18,13 @@ set -eu
 
 main() {
   from=${WITTYRELAY_FROM:-https://github.com/wittywilla/WittyRelay/releases/latest/download}
-  address='' key='' file='' remove=''
+  address='' key='' file='' remove='' public=''
   while [ $# -gt 0 ]; do
     case $1 in
       --key) key=${2:-}; shift ;;
       --file) file=${2:-}; shift ;;
       --remove) remove=1 ;;
+      --public) public=1 ;;
       --*) stop "I don't know $1." ;;
       *) address="${address:+$address,}$1" ;;
     esac
@@ -60,7 +62,7 @@ main() {
   write_settings
   open_ports
   start_service
-  show
+  if [ -n "$public" ]; then show_public; else show; fi
 }
 
 say() { printf '\n==> %s\n' "$1"; }
@@ -128,12 +130,15 @@ write_settings() {
   old() { [ ! -f $env ] || sed -n "s/^$1=//p" $env; }
   [ -n "$address" ] || address=$(old WITTYRELAY_ADDRESS)
   [ -n "$key" ] || key=$(old WITTYRELAY_FIRST_KEY)
+  [ -z "$(old WITTYRELAY_STATE)" ] || public=1
   umask 077
   {
     echo "# Written by WittyRelay's installer."
     echo "WITTYRELAY_DATA_DIR=$data"
     [ -z "$address" ] || echo "WITTYRELAY_ADDRESS=$address"
     [ -z "$key" ] || echo "WITTYRELAY_FIRST_KEY=$key"
+    # Its owner's page only for this computer itself, and the page everybody may see.
+    [ -z "$public" ] || printf 'WITTYRELAY_ADMIN=127.0.0.1:8081\nWITTYRELAY_STATE=:80\n'
   } >$env
   umask 022
 }
@@ -143,7 +148,7 @@ open_ports() {
   # Room for fast lines: the usual limit holds one film back.
   printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' >/etc/sysctl.d/90-wittyrelay.conf 2>/dev/null || true
   sysctl -q -p /etc/sysctl.d/90-wittyrelay.conf >/dev/null 2>&1 || true
-  for port in 443 4001; do
+  for port in ${public:+80} 443 4001; do
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
       ufw allow $port/tcp >/dev/null; ufw allow $port/udp >/dev/null
     elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd -q --state 2>/dev/null; then
@@ -151,7 +156,7 @@ open_ports() {
       firewall-cmd -q --add-port=$port/tcp --add-port=$port/udp
     fi
     # A computer already using 443 for a web site gets 4001; otherwise 443 is all there is to open.
-    port_taken || break
+    [ $port = 80 ] || port_taken || break
   done
 }
 
@@ -161,6 +166,7 @@ port_taken() {
 }
 
 start_service() {
+  ports=443,4001${public:+,80}
   case $service in
     systemd)
       cat >$unit <<UNIT
@@ -174,7 +180,7 @@ After=network-online.target
 User=wittyrelay
 EnvironmentFile=$env
 # Some rented computers come with a firewall that belongs to no firewall program.
-ExecStartPre=-+/bin/sh -c 'for f in iptables ip6tables; do \$\$f -S INPUT 2>/dev/null | grep -qE "^-P INPUT DROP|-j (REJECT|DROP)" || continue; for p in tcp udp; do \$\$f -C INPUT -p \$\$p -m multiport --dports 443,4001 -j ACCEPT 2>/dev/null || \$\$f -I INPUT -p \$\$p -m multiport --dports 443,4001 -j ACCEPT; done; done'
+ExecStartPre=-+/bin/sh -c 'for f in iptables ip6tables; do \$\$f -S INPUT 2>/dev/null | grep -qE "^-P INPUT DROP|-j (REJECT|DROP)" || continue; for p in tcp udp; do \$\$f -C INPUT -p \$\$p -m multiport --dports $ports -j ACCEPT 2>/dev/null || \$\$f -I INPUT -p \$\$p -m multiport --dports $ports -j ACCEPT; done; done'
 ExecStart=$bin
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
@@ -257,6 +263,23 @@ show() {
     echo "If your provider's page for this computer has a firewall of its own, let TCP and UDP $(sed -n 's/.*on port \([0-9]*\).*/\1/p' "$work/status") in there."
   fi
   echo "To see the code again: sudo wittyrelay code"
+}
+
+show_public() {
+  say "Checking"
+  n=0
+  until "$bin" status >"$work/status" 2>&1; do
+    n=$((n + 1))
+    [ $n -lt 20 ] || { cat "$work/status"; exit 1; }
+    sleep 1
+  done
+  # The line came through a pipe, so the answers come from the terminal itself.
+  if (: </dev/tty) 2>/dev/null; then "$bin" public </dev/tty
+  else echo "To open it to everybody: sudo wittyrelay public"
+  fi
+  if [ $os = linux ]; then
+    echo "If your provider's page for this computer has a firewall of its own, let TCP and UDP $(sed -n 's/.*on port \([0-9]*\).*/\1/p' "$work/status") and TCP 80 in there."
+  fi
 }
 
 take_away() {

@@ -36,6 +36,7 @@ A code says where the relay is and lets servers use it, so give it only to peopl
 - Docker works too: `docker compose up -d`, then `docker compose exec wittyrelay wittyrelay code`.
 - To build it yourself: `cargo build --release`, then `sudo sh install.sh --file target/release/wittyrelay`.
 - Limits are safe to start with (8 Mbit/s a connection, 32 servers); change them on the [admin page](docs/ADMIN.md).
+- It can be opened to everybody, with an amount a month for each server and for the whole relay: [docs/PUBLIC.md](docs/PUBLIC.md).
 - `testbed/run` tries connections over simulated networks of every kind, on Linux.
 
 ## Licence

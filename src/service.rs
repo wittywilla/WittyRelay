@@ -33,6 +33,7 @@ use crate::protocol::{
     Health, MAX_ANSWER, MAX_REGISTER, Offer, PROTO_INFO, PROTO_REGISTER, PROTO_RELAY,
     RegisterRequest, RegisterResponse, read_message, write_message,
 };
+use crate::public::{self, Public, PublicDesk};
 use crate::registry::{NO_IP, Registry, ip_of, net_of};
 use crate::snapshot::{Refusal, Registered, Snapshot, anon_id};
 use crate::util::{since, system_clock};
@@ -101,20 +102,24 @@ pub(crate) fn set_circuit_limits(limits: &circuit::Limits, cfg: &Config) {
     );
 }
 
-/// The servers an operator stopped serving, kept as peer IDs in `blocked.json`.
-fn read_blocked(dir: &str) -> Result<Vec<PeerId>, String> {
+/// The servers and addresses an operator stopped serving, kept in `blocked.json`.
+fn read_blocked(dir: &str) -> Result<(Vec<PeerId>, Vec<IpAddr>), String> {
     match std::fs::read(Path::new(dir).join("blocked.json")) {
         Ok(b) => {
             let list: Vec<String> = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-            Ok(list.iter().filter_map(|s| s.parse().ok()).collect())
+            Ok((
+                list.iter().filter_map(|s| s.parse().ok()).collect(),
+                list.iter().filter_map(|s| s.parse().ok()).collect(),
+            ))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], vec![])),
         Err(e) => Err(e.to_string()),
     }
 }
 
-fn write_blocked(dir: &str, list: &[PeerId]) -> Result<(), String> {
-    let mut names: Vec<String> = list.iter().map(|p| p.to_string()).collect();
+fn write_blocked(dir: &str, registry: &Registry) -> Result<(), String> {
+    let mut names: Vec<String> = registry.blocked().iter().map(|p| p.to_string()).collect();
+    names.extend(registry.blocked_nets().iter().map(ToString::to_string));
     names.sort();
     let text = serde_json::to_string_pretty(&names).map_err(|e| e.to_string())?;
     crate::settings::write_atomic(&Path::new(dir).join("blocked.json"), text.as_bytes())
@@ -141,6 +146,7 @@ pub async fn upkeep(m: Arc<Metrics>, registry: Arc<Registry>, bw: Arc<Meter>) {
     use tokio::time::Instant;
     let mut wake = m.subscribe();
     let mut sample_at: Option<Instant> = None;
+    let mut ticks = 0u64;
     loop {
         if m.circuits.load(Relaxed) > 0 {
             if sample_at.is_none() {
@@ -164,6 +170,14 @@ pub async fn upkeep(m: Arc<Metrics>, registry: Arc<Registry>, bw: Arc<Meter>) {
             _ = until(sample_at) => {
                 m.wakeups.fetch_add(1, Relaxed);
                 bw.sample(m.bytes.load(Relaxed), registry.now());
+                ticks += 1;
+                // What each server used this month, every half a minute, and written down every five.
+                if registry.public.on() && (ticks.is_multiple_of(6) || m.circuits.load(Relaxed) == 0) {
+                    registry.count();
+                    if ticks.is_multiple_of(60) {
+                        registry.public.keep();
+                    }
+                }
                 sample_at = if m.circuits.load(Relaxed) > 0 {
                     Some(Instant::now() + SAMPLE_EVERY)
                 } else {
@@ -196,6 +210,18 @@ pub fn offer_of(cfg: &Config) -> Offer {
         servers: l.servers,
         circuits: l.circuits,
         health: None,
+        public: None,
+    }
+}
+
+/// The limits a relay for everybody needs, where its owner set none; and back.
+fn fit(cfg: &mut Config, public: &Public) {
+    let own = crate::config::Limits::default();
+    let wide = Public::limits(&own);
+    if public.on && cfg.limits == own {
+        cfg.limits = wide;
+    } else if !public.on && cfg.limits == wide {
+        cfg.limits = own;
     }
 }
 
@@ -287,6 +313,7 @@ pub struct Core {
     places: Mutex<Vec<Place>>,
     ready: AtomicBool,
     stop: Notify,
+    look_again: Notify,
 }
 
 /// A running relay.
@@ -313,9 +340,14 @@ impl Relay {
             cfg.port = kept_port(&cfg.data_dir);
         }
         let secure = crate::tls::transport(&key)?;
+        let secret = key.derive_secret(b"wittyrelay public").unwrap_or([0; 32]);
         let m = Arc::new(Metrics::new());
         let mut registry = Registry::with_clock(&cfg, m.clone(), system_clock());
         registry.codes = Codes::open(&cfg.data_dir)?;
+        if cfg.for_everybody {
+            registry.public = PublicDesk::open(&cfg.data_dir, &secret)?;
+            fit(&mut cfg, &registry.public.get());
+        }
         if let Some(key) = cfg.first_key {
             registry.codes.first(key)?;
         }
@@ -386,7 +418,10 @@ impl Relay {
         }
 
         match read_blocked(&cfg.data_dir) {
-            Ok(list) => registry.set_blocked(list),
+            Ok((list, nets)) => {
+                registry.set_blocked(list);
+                nets.into_iter().for_each(|ip| registry.block_net(ip));
+            }
             Err(e) => return Err(format!("the list of blocked servers can't be read: {e}")),
         }
 
@@ -405,6 +440,7 @@ impl Relay {
             places: Mutex::new(vec![]),
             ready: AtomicBool::new(false),
             stop: Notify::new(),
+            look_again: Notify::new(),
         });
 
         let mut info_in = control
@@ -450,6 +486,8 @@ impl Relay {
             }
             upkeep.abort();
             look.abort();
+            c.registry.count();
+            c.registry.public.keep();
         });
 
         let r = Relay {
@@ -514,6 +552,14 @@ impl Relay {
 
 /// Finds out where this relay is, once it listens, and says so to those who connect.
 async fn look_around(core: Arc<Core>, tell: tokio::sync::mpsc::Sender<Vec<Multiaddr>>) {
+    loop {
+        look_once(&core, &tell).await;
+        // Its owner said where it is.
+        core.look_again.notified().await;
+    }
+}
+
+async fn look_once(core: &Core, tell: &tokio::sync::mpsc::Sender<Vec<Multiaddr>>) {
     // The cards' addresses come in one after the other, at once.
     for _ in 0..100 {
         if core.ready() {
@@ -530,7 +576,13 @@ async fn look_around(core: Arc<Core>, tell: tokio::sync::mpsc::Sender<Vec<Multia
         .iter()
         .filter_map(ip_of)
         .collect();
-    let places = crate::whereami::places(&cfg.address, &own).await;
+    let said = core.registry.public.get().address.clone();
+    let address = if said.is_empty() {
+        cfg.address.clone()
+    } else {
+        vec![said]
+    };
+    let places = crate::whereami::places(&address, &own).await;
     if places.is_empty() && !cfg.allow_private && cfg.announce.is_empty() {
         core.log.warn(
             "this computer's public address isn't known; set it with WITTYRELAY_ADDRESS=203.0.113.5 (or its name)",
@@ -616,6 +668,7 @@ impl Core {
         next.register_ttl = new.register_ttl;
         next.metrics_token = new.metrics_token.clone();
         next.log_level = new.log_level.clone();
+        fit(&mut next, &self.registry.public.get());
         next.check()?;
         let l = next.limits.clone();
         self.registry.apply(&next);
@@ -636,6 +689,151 @@ impl Core {
             ],
         );
         Ok(next)
+    }
+
+    /// Takes what the owner of a public relay decided, at once.
+    pub fn set_public(&self, new: Public) -> Result<(), String> {
+        let was = self.registry.public.get();
+        self.registry.public.set(new)?;
+        let now = self.registry.public.get();
+        self.apply(&self.cfg())?;
+        if now.stopped || !now.on {
+            self.registry.stop_public();
+        }
+        if was.address != now.address {
+            self.look_again.notify_one();
+        }
+        self.registry.count();
+        self.log.info(
+            "public relay settings changed",
+            &[
+                ("on", &now.on.to_string()),
+                ("closed", &now.closed.to_string()),
+                ("stopped", &now.stopped.to_string()),
+            ],
+        );
+        Ok(())
+    }
+
+    /// Everything its owner wants to know about a relay for everybody.
+    pub fn public_now(&self) -> public::Now {
+        self.registry.count();
+        let desk = &self.registry.public;
+        let set = desk.get();
+        let so_far = desk.so_far(self.registry.now());
+        let mut rows: Vec<public::Row> = {
+            let servers = self.registry.servers.lock().unwrap();
+            let rows = servers.iter().map(|(id, reg)| {
+                let used = self.m.usage.get(id);
+                public::Row {
+                    id: id.to_string(),
+                    bytes: desk.used(id),
+                    circuits: used.as_ref().map_or(0, |u| u.circuits.load(Relaxed)),
+                    slow: used.is_some_and(|u| u.is_slow()),
+                    by_code: reg.by_code,
+                }
+            });
+            rows.collect()
+        };
+        let servers = rows.len();
+        rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
+        rows.truncate(100);
+        let mut blocked: Vec<String> = self
+            .registry
+            .blocked()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        blocked.extend(self.registry.blocked_nets().iter().map(ToString::to_string));
+        blocked.sort();
+        let places: Vec<String> = self.places().iter().map(ToString::to_string).collect();
+        let mut alarms = vec![];
+        let mut alarm = |yes: bool, what: &str| {
+            if yes {
+                alarms.push(what.to_owned());
+            }
+        };
+        let most = set.total_gb * public::GB;
+        let limited = most > 0;
+        alarm(!self.ready(), "It isn't listening. Look at Health.");
+        alarm(
+            places.is_empty(),
+            "Its address isn't known, so nobody can find it. Write it below.",
+        );
+        alarm(
+            so_far.introductions,
+            "This month's amount is used up. It only introduces devices to servers until the next month begins.",
+        );
+        alarm(
+            limited && !so_far.introductions && so_far.bytes >= most / 10 * 8,
+            "More than 80% of this month's amount is used.",
+        );
+        alarm(
+            limited && so_far.bytes < most / 10 * 8 && so_far.forecast >= most,
+            "At this rate this month's amount is used up before the month is over.",
+        );
+        alarm(
+            self.health().state == "full",
+            "It is full: new servers are sent away, or films are slow.",
+        );
+        alarm(
+            set.rules.is_empty() || set.privacy.is_empty(),
+            "People can't read its rules or what happens with their data yet. Give the addresses of both pages below.",
+        );
+        public::Now {
+            code: self.public_code().unwrap_or_default(),
+            set: (*set).clone(),
+            so_far,
+            rows,
+            servers,
+            blocked,
+            places,
+            alarms,
+        }
+    }
+
+    /// The code of a relay for everybody: where it is, and no key.
+    pub fn public_code(&self) -> Option<String> {
+        let places = self.places();
+        (self.registry.public.on() && !places.is_empty())
+            .then(|| self.code_with([0; 16], places).text())
+    }
+
+    /// Refuses a server by its whole ID, or every server at an address.
+    pub fn block_named(&self, who: &str) -> Result<(), String> {
+        let who = who.trim();
+        if let Ok(peer) = who.parse::<PeerId>() {
+            self.registry.block(peer);
+        } else if let Ok(ip) = who.parse::<IpAddr>() {
+            self.registry.block_net(ip);
+        } else {
+            return Err("That is neither a server's ID nor an address.".into());
+        }
+        write_blocked(&self.cfg().data_dir, &self.registry)
+    }
+
+    /// Where a registered server connects from.
+    pub fn address_of(&self, who: &str) -> Option<IpAddr> {
+        let id = who.trim().parse::<PeerId>().ok()?;
+        self.registry
+            .servers
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|s| net_of(s.ip))
+    }
+
+    /// The other way round.
+    pub fn unblock_named(&self, who: &str) -> Result<(), String> {
+        let gone = match (who.parse::<PeerId>(), who.parse::<IpAddr>()) {
+            (Ok(peer), _) => self.registry.unblock(&peer),
+            (_, Ok(ip)) => self.registry.unblock_net(&ip),
+            _ => false,
+        };
+        if !gone {
+            return Err("That isn't on the list.".into());
+        }
+        write_blocked(&self.cfg().data_dir, &self.registry)
     }
 
     /// Stops serving the registered server the admin page calls `anon`, or
@@ -663,7 +861,7 @@ impl Core {
         } else {
             self.registry.unblock(&peer);
         }
-        write_blocked(&self.cfg().data_dir, &self.registry.blocked())
+        write_blocked(&self.cfg().data_dir, &self.registry)
             .map_err(|e| format!("the list of blocked servers can't be kept: {e}"))?;
         self.log.info(
             if block {
@@ -751,7 +949,12 @@ impl Core {
             }
         };
         res.offer = self.current_offer();
-        let who = short(&peer.to_string());
+        // A relay for everybody writes nothing down that points at anybody.
+        let who = if self.registry.public.on() {
+            "-".into()
+        } else {
+            short(&peer.to_string())
+        };
         if res.ok {
             self.m.registered.fetch_add(1, Relaxed);
             self.log.debug(
@@ -806,6 +1009,10 @@ impl Core {
     pub fn current_offer(&self) -> Offer {
         let mut o = offer_of(&self.cfg());
         o.health = Some(self.health());
+        o.public = self.registry.public.about();
+        if o.public.is_some() {
+            o.name = self.registry.public.get().name.clone();
+        }
         o
     }
 
@@ -981,6 +1188,7 @@ mod tests {
             id(b),
             ip("203.0.113.9"),
             &RegisterRequest {
+                proof: String::new(),
                 v: 1,
                 key: TEST_KEY.into(),
                 name: String::new(),

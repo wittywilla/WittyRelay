@@ -15,6 +15,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY code ./code
+COPY file ./file
 COPY quic ./quic
 ENV WITTYRELAY_VERSION=${VERSION} CARGO_TARGET_DIR=/target
 RUN case "$TARGETARCH" in \

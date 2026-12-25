@@ -18,6 +18,7 @@ pub mod auth;
 pub mod fake;
 pub mod history;
 mod pages;
+mod public;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +67,21 @@ pub trait Source: Send + Sync {
         Err("this relay can't stop serving a server".into())
     }
 
+    /// How a relay for everybody stands. None where there can't be one.
+    fn public(&self) -> Option<crate::public::Now> {
+        None
+    }
+
+    /// Takes what its owner decided, and returns what the relay runs with then.
+    fn set_public(&self, _set: crate::public::Public) -> Result<Config, String> {
+        Err("This relay can't be opened to everybody.".into())
+    }
+
+    /// Blocks a key or an address, or lets it in again. `net`: with a key, the address it comes from as well.
+    fn block_named(&self, _who: &str, _block: bool, _net: bool) -> Result<(), String> {
+        Err("This relay can't block anybody.".into())
+    }
+
     /// The codes given out.
     fn codes(&self) -> Vec<crate::codes::Listed> {
         Vec::new()
@@ -102,6 +118,25 @@ impl Source for crate::service::Relay {
 
     fn block(&self, id: &str, block: bool) -> Result<(), String> {
         self.core.block(id, block)
+    }
+
+    fn public(&self) -> Option<crate::public::Now> {
+        Some(self.core.public_now())
+    }
+
+    fn set_public(&self, set: crate::public::Public) -> Result<Config, String> {
+        self.core.set_public(set)?;
+        Ok((*self.core.cfg()).clone())
+    }
+
+    fn block_named(&self, who: &str, block: bool, net: bool) -> Result<(), String> {
+        if !block {
+            return self.core.unblock_named(who);
+        }
+        if net && let Some(ip) = self.core.address_of(who) {
+            self.core.block_named(&ip.to_string())?;
+        }
+        self.core.block_named(who)
     }
 
     fn codes(&self) -> Vec<crate::codes::Listed> {
@@ -190,6 +225,7 @@ impl Server {
             ("status.html", include_str!("templates/status.html")),
             ("health.html", include_str!("templates/health.html")),
             ("connect.html", include_str!("templates/connect.html")),
+            ("public.html", include_str!("templates/public.html")),
             ("settings.html", include_str!("templates/settings.html")),
         ] {
             env.add_template(name, text).map_err(|e| e.to_string())?;
@@ -367,9 +403,11 @@ impl Server {
         let path = req.path.as_str();
         let methods: &[&str] = match path {
             "/" | "/status" | "/health" | "/connect" | "/api/status" | "/favicon.ico" => &["GET"],
-            "/setup" | "/login" | "/settings" => &["GET", "POST"],
+            "/setup" | "/login" | "/settings" | "/public" => &["GET", "POST"],
             "/logout" | "/password" | "/codes/new" | "/codes/take-back" | "/servers/block"
-            | "/servers/unblock" => &["POST"],
+            | "/servers/unblock" | "/public/switch" | "/public/block" | "/public/unblock" => {
+                &["POST"]
+            }
             p if p.starts_with("/assets/") => &["GET"],
             _ => return Resp::error(404, "404 page not found"),
         };
@@ -399,6 +437,11 @@ impl Server {
                     "/status" => self.status_page(req, &c),
                     "/health" => self.health_page(req, &c),
                     "/connect" => self.connect_page(req, &c),
+                    "/public" if post => self.public_post(req, &c),
+                    "/public" => self.public_page(req, &c),
+                    "/public/switch" => self.public_switch(req, &c),
+                    "/public/block" => self.public_block(req, &c, true),
+                    "/public/unblock" => self.public_block(req, &c, false),
                     "/settings" if post => self.settings_post(req, &c),
                     "/settings" => self.settings_page(req, &c),
                     "/password" => self.password_post(req, &c).await,

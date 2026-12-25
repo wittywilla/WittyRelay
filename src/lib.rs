@@ -32,6 +32,8 @@ pub mod httpd;
 pub mod logring;
 pub mod metrics;
 pub mod protocol;
+pub mod public;
+pub mod puzzle;
 pub mod registry;
 pub mod service;
 pub mod settings;
@@ -51,6 +53,8 @@ pub mod quic {
             .boxed()
     }
 }
+#[cfg(feature = "web")]
+pub mod state;
 pub mod tls;
 pub mod util;
 pub mod whereami;

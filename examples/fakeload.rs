@@ -137,6 +137,7 @@ async fn main() {
             .register_with(
                 relay_id,
                 &RegisterRequest {
+                    proof: String::new(),
                     v: 1,
                     key: "not-a-key-this-relay-knows".into(),
                     name: "wrong key".into(),
