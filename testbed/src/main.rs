@@ -8,6 +8,7 @@
 //! Not simulated: a real provider's oddities. A row that works here is not proof for real networks; one that doesn't
 //! work here won't work there either.
 
+mod television;
 mod world;
 
 use std::{
@@ -78,6 +79,8 @@ enum Then {
     RouterLater,
     /// The provider slows the straight way down, and only that.
     StraightSlows,
+    /// No film at first: a phone hands a television beside it an invitation's file, with a password or without.
+    SetsUpTv(bool),
 }
 
 struct Row {
@@ -272,6 +275,18 @@ const ROWS: &[Row] = &[
         Net::Home,
         Net::Home,
         Then::StraightSlows,
+    ),
+    row(
+        "a phone sets up a TV with a file",
+        Net::Strict,
+        Net::Strict,
+        Then::SetsUpTv(false),
+    ),
+    row(
+        "the same, the file has a password",
+        Net::Strict,
+        Net::Strict,
+        Then::SetsUpTv(true),
     ),
     row("device sleeps 12 s", Net::Home, Net::Home, Then::Sleeps(12)),
 ];
@@ -834,16 +849,31 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     };
     let layers =
         json!({"dht": false, "relay": true, "holePunch": true, "portMap": true, "ipv6": true});
-    server
-        .say(&json!({
+    let mut settings = json!({
             "type": "settings", "key": server_key, "id": server_id, "name": "Testbed", "port": 24000, "httpPort": film,
             "layers": layers, "devicesOnly": true, "relayKbps": 0, "relayForOthers": false, "shareKbps": 0,
             "shareMaxHeight": 0, "staticRelays": [],
             "ownRelays": own,
             "devices": [device_id], "enrolIds": [], "joins": [],
             "limits": limits(),
-        }))
-        .await;
+    });
+    let sets_up = match row.then {
+        Then::SetsUpTv(locked) => Some(television::Setup {
+            tools,
+            world: &world,
+            dir: &dir,
+            gate,
+            server_key: &server_key,
+            server_id: &server_id,
+            locked,
+        }),
+        _ => None,
+    };
+    if sets_up.is_some() {
+        settings["devices"] = json!([]);
+        settings["enrolIds"] = json!([television::enrol_id()]);
+    }
+    server.say(&settings).await;
     // The server has been up for a while when a device calls: registered, or known not to be.
     let registered = |v: &Value| v["type"] == "state" && v["ownRelays"][0]["state"] == "ok";
     if row.relay != Relay::None
@@ -890,6 +920,9 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
         })
         .unwrap_or_default();
     addrs.truncate(12);
+    if let Some(setup) = sets_up {
+        return setup.run(away, &mut server, settings, addrs, &relays).await;
+    }
 
     let mut device = Program::start(
         &world,
@@ -961,7 +994,10 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     if tools.keep {
         std::fs::write(dir.join("network.txt"), world.describe())?;
     }
-    if matches!(row.then, Then::Nothing | Then::RouterLater) {
+    if matches!(
+        row.then,
+        Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+    ) {
         return Ok(done);
     }
     if row.then == Then::PortOpened {
@@ -993,7 +1029,7 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let broken = Instant::now();
     let mut steps: Vec<(&str, Instant)> = Vec::new();
     match row.then {
-        Then::Nothing | Then::PortOpened | Then::RouterLater => {}
+        Then::Nothing | Then::PortOpened | Then::RouterLater | Then::SetsUpTv(_) => {}
         Then::StraightSlows => {
             if let Some(g) = home_gate {
                 world.slow(g, [82, 21, 7, 9].into(), 250)?;
@@ -1174,10 +1210,16 @@ async fn main() -> std::io::Result<()> {
         };
         let secs = |v: Option<f64>| v.map_or("-".into(), |v| format!("{v:.1} s"));
         let ok = done.picture.is_some()
-            && (matches!(row.then, Then::Nothing | Then::RouterLater) || done.gap.is_some());
+            && (matches!(
+                row.then,
+                Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+            ) || done.gap.is_some());
         all += 1;
         works += usize::from(ok);
-        let then = if matches!(row.then, Then::Nothing | Then::RouterLater) {
+        let then = if matches!(
+            row.then,
+            Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+        ) {
             String::new()
         } else {
             format!("{} {}", secs(done.gap), done.after)

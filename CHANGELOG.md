@@ -17,7 +17,7 @@
 - **Of several connections, the best is used:** straight over UDP before TCP, and either before the relay. libp2p takes any
   of them, and a film could crawl beside a better one. Many streams are asked for at once, too: `stream/`.
 - **After a restart, servers and devices know at once** that their old connections are gone.
-- **`testbed/run`** tries the real programs over 30 simulated networks and says what connects.
+- **`testbed/run`** tries the real programs over 32 simulated networks and says what connects.
 - **Easier to run your own.** `docker compose up` builds and starts it, the plain program keeps its data in your own folder, and an access key is made on the first start when none is named.
 - **The log no longer holds anyone's address.**
 - **Sign-in and first-run are one centred card** with the relay's mark and name (the name you gave it, if any), its messages and the version inside it.
