@@ -234,14 +234,18 @@ impl World {
             below: 0,
         });
         if opens {
-            self.opener(&name, nth)?;
+            self.opener(nth)?;
         }
         Ok(nth)
     }
 
     /// The service that opens ports, the same one many real routers run.
-    fn opener(&self, name: &str, nth: usize) -> io::Result<()> {
-        let inside = self.lock().gates[nth].gate.inside;
+    pub fn opener(&self, nth: usize) -> io::Result<()> {
+        let (name, inside) = {
+            let gates = &self.lock().gates;
+            (gates[nth].name.clone(), gates[nth].gate.inside)
+        };
+        let name = name.as_str();
         // It listens on the network inside, which has to be there first.
         self.bridge(name, inside)?;
         let conf = std::env::temp_dir().join(format!("{name}-upnp.conf"));
