@@ -20,7 +20,7 @@ use super::*;
 
 /// What every template gets.
 #[derive(Serialize)]
-struct Page {
+pub(super) struct Page {
     title: String,
     nav: String,
     csrf: String,
@@ -29,13 +29,13 @@ struct Page {
     up: bool,
     ver: String,
     flash: String,
-    error: String,
+    pub(super) error: String,
     secure: bool,
-    data: minijinja::Value,
+    pub(super) data: minijinja::Value,
 }
 
 impl Page {
-    fn new(title: &str, nav: &str) -> Page {
+    pub(super) fn new(title: &str, nav: &str) -> Page {
         Page {
             title: title.into(),
             nav: nav.into(),
@@ -272,7 +272,7 @@ impl Server {
         f()
     }
 
-    fn render(
+    pub(super) fn render(
         &self,
         req: &Req,
         name: &str,

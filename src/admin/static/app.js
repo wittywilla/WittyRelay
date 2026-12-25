@@ -28,6 +28,10 @@
     if ('ResizeObserver' in window) new ResizeObserver(measure).observe(bar)
   }
 
+  // On a phone the tabs are wider than the screen: the one you are on must show.
+  const tab = document.querySelector('.tabs [aria-current]')
+  if (tab) tab.parentElement.scrollLeft = tab.offsetLeft - (tab.parentElement.clientWidth - tab.offsetWidth) / 2
+
   if (!document.querySelector('[data-spark]')) return
 
   const rows = (tbody, list) => {

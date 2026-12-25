@@ -7,10 +7,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use libp2p::PeerId;
+
+use crate::circuit::pace::Bucket;
 
 /// What one registered server has used: bytes carried, circuits now, and why
 /// the relay last said no to someone reaching it.
@@ -20,10 +22,30 @@ pub struct ServerUse {
     pub circuits: AtomicI64,
     /// Set while the server is blocked: its open circuits end at their next write.
     pub blocked: AtomicBool,
+    /// What it is held to once its month is used up, all its connections together.
+    slow: RwLock<Option<Arc<Bucket>>>,
     last_refusal: Mutex<Option<(String, SystemTime)>>,
 }
 
 impl ServerUse {
+    /// Holds what it carries from now on to `to`, or lets it go at full speed again.
+    pub fn slow(&self, to: Option<Arc<Bucket>>) {
+        if to.is_some() || self.is_slow() {
+            *self.slow.write().unwrap() = to;
+        }
+    }
+
+    pub fn is_slow(&self) -> bool {
+        self.slow.read().unwrap().is_some()
+    }
+
+    /// How long to wait before `n` more bytes.
+    pub fn wait_for(&self, n: usize) -> std::time::Duration {
+        let slow = self.slow.read().unwrap();
+        slow.as_ref()
+            .map_or(std::time::Duration::ZERO, |b| b.take(n))
+    }
+
     pub fn refused(&self, reason: &str, at: SystemTime) {
         *self.last_refusal.lock().unwrap() = Some((reason.to_string(), at));
     }
@@ -43,6 +65,12 @@ pub struct Usage {
 impl Usage {
     pub fn of(&self, p: &PeerId) -> Arc<ServerUse> {
         self.map.lock().unwrap().entry(*p).or_default().clone()
+    }
+
+    /// Every server's use.
+    pub fn all(&self) -> Vec<(PeerId, Arc<ServerUse>)> {
+        let map = self.map.lock().unwrap();
+        map.iter().map(|(p, u)| (*p, u.clone())).collect()
     }
 
     /// The server's use if any has been counted.

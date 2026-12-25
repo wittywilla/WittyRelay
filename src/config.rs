@@ -139,8 +139,13 @@ pub struct Config {
     #[serde(rename = "registerTTL")]
     pub register_ttl: Dur,
     pub metrics_token: String,
+    /// Where the page everybody may see of a public relay is served, such as ":80".
+    pub state: String,
     pub log_level: String,
     pub admin: Admin,
+    /// Whether this relay may be opened to everybody. A server's own relay never is.
+    #[serde(skip)]
+    pub for_everybody: bool,
     /// The key of the first code, when a server made it beforehand (its install line).
     #[serde(skip)]
     pub first_key: Option<[u8; 16]>,
@@ -169,8 +174,10 @@ impl Default for Config {
             limits: Limits::default(),
             register_ttl: Dur(Duration::from_secs(15 * 60)),
             metrics_token: String::new(),
+            state: String::new(),
             log_level: "info".into(),
             admin: Admin::default(),
+            for_everybody: false,
             first_key: None,
             register_wait: None,
             tap: Tap::default(),
@@ -336,6 +343,7 @@ impl Config {
         }
         s("WITTYRELAY_LOG_LEVEL", &mut self.log_level);
         s("WITTYRELAY_ADMIN", &mut self.admin.listen);
+        s("WITTYRELAY_STATE", &mut self.state);
         l("WITTYRELAY_ADMIN_HOSTS", &mut self.admin.hosts);
         if let Some(v) = lookup(get, "WITTYRELAY_ALLOW_PRIVATE") {
             self.allow_private =

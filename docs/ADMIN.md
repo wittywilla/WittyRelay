@@ -51,6 +51,7 @@ The password is kept as an **argon2id** hash (19 MiB, 2 passes, a random salt) i
 | **Health** | Checks (listening, public address, whether only servers with a code get in, whether settings can be saved, a restart waiting, recent warnings); the public addresses with Copy buttons; the ports and who they should be open to; the last 50 warnings and errors |
 | **Settings** | Bandwidth caps, connection limits, per-address limits, the name and note servers are shown, the log level; the admin password |
 | **Connect a server** | The relay code, as text and QR; the other codes with how many servers use each; making a new one and taking one back; the relay's addresses |
+| **Public relay** | Opens the relay to everybody and looks after it: who uses it, how much, what it costs, its switches, the blocked list. See [PUBLIC.md](PUBLIC.md) |
 
 ![Health](images/admin-health.png)
 

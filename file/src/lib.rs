@@ -9,6 +9,8 @@
 
 mod password;
 
+pub mod list;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,

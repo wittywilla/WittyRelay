@@ -89,6 +89,43 @@ fn answer(core: &Core, req: &Req) -> Value {
             Ok(false) => json!({"error": "There is no code with that name. See: wittyrelay codes"}),
             Err(e) => json!({"error": e}),
         },
+        ("GET", "/public") => serde_json::to_value(core.public_now()).unwrap_or_default(),
+        ("POST", "/public") => {
+            // What isn't said stays as it is.
+            let mut all = serde_json::to_value(&*core.registry.public.get()).unwrap_or_default();
+            if let (Some(all), Some(new)) = (all.as_object_mut(), body.as_object()) {
+                all.extend(new.clone());
+            }
+            let set = serde_json::from_value(all).map_err(|e| e.to_string());
+            match set.and_then(|set| core.set_public(set)) {
+                Ok(()) => json!({}),
+                Err(e) => json!({"error": e}),
+            }
+        }
+        ("POST", "/admin-password") => {
+            let new = text("password");
+            let wrong = crate::admin::auth::check_new_password(&new, &new);
+            let set = if wrong.is_empty() {
+                crate::admin::auth::set_password(&core.cfg().data_dir, &new)
+            } else {
+                Err(wrong)
+            };
+            match set {
+                Ok(()) => json!({}),
+                Err(e) => json!({"error": e}),
+            }
+        }
+        ("POST", "/block") => {
+            let done = if body["again"] == true {
+                core.unblock_named(&text("who"))
+            } else {
+                core.block_named(&text("who"))
+            };
+            match done {
+                Ok(()) => json!({}),
+                Err(e) => json!({"error": e}),
+            }
+        }
         ("GET", "/status") => {
             let now = core.snapshot();
             json!({

@@ -1,0 +1,104 @@
+{% extends "layout.html" %}{% block content %}{% set d = data %}
+{% macro post(action, what, name="", value="", style="ghost small", hidden="") %}<form method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}">{% if name %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}<button class="btn {{ style }}" type="submit">{{ what }}{% if hidden %}<span class="visually-hidden"> {{ hidden }}</span>{% endif %}</button></form>{% endmacro %}
+{% if not d.on %}
+<div class="page-head narrow-page">
+  <h1>Open this relay to everybody</h1>
+  <p class="muted">People reach their own servers through it without a code from you. Each server gets an amount a month, and so does the whole relay, so it can't run up a bill by itself.</p>
+</div>
+<form method="post" action="/public" class="card narrow-page stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="on" value="1">
+  <div class="field"><label for="p-name">The name people see</label><input id="p-name" name="name" type="text" maxlength="60" required value="{{ d.set.name }}"></div>
+  <div class="field"><label for="p-contact">Where they can write to you</label><input id="p-contact" name="contact" type="text" maxlength="200" required value="{{ d.set.contact }}" aria-describedby="p-contact-h"><p class="hint" id="p-contact-h">An e-mail address or a page. Everybody can see it, and misuse is reported there.</p></div>
+  <div class="field"><label for="p-address">This computer's public address or name</label><input id="p-address" name="address" type="text" maxlength="200" value="{{ d.address }}" spellcheck="false" autocapitalize="off"></div>
+  <button class="btn primary" type="submit">Open it to everybody</button>
+</form>
+{% else %}
+<div class="page-head">
+  <h1>{{ d.set.name }}</h1>
+  <p class="muted">A relay for everybody. {{ d.says }}</p>
+</div>
+{% if d.saved %}<p class="note ok" role="status">{{ d.saved }}</p>{% endif %}
+{% for a in d.alarms %}<p class="note warn">{{ a }}</p>{% endfor %}
+
+<section class="tiles wide" aria-label="This month">
+  <article class="tile"><h2>Servers now</h2><p class="big">{{ d.servers }} <small>of {{ d.serversMax }}</small></p><p class="muted">{{ d.known }} this month</p></article>
+  <article class="tile"><h2>Passed on this month</h2><p class="big">{{ d.used }}</p><p class="muted">{% if d.most %}{{ d.part }}% of {{ d.most }}{% else %}No limit set{% endif %}</p>{% if d.most %}<meter min="0" max="100" value="{{ d.part }}" high="80" aria-label="Part of the month's amount used">{{ d.part }}%</meter>{% endif %}</article>
+  <article class="tile"><h2>By month’s end</h2><p class="big">{{ d.forecast }}</p><p class="muted">at this rate, {{ d.left }}</p></article>
+  <article class="tile"><h2>Cost this month</h2>{% if d.cost %}<p class="big">{{ d.cost }}</p><p class="muted">{{ d.forecastCost }} by the end</p>{% else %}<p class="muted">Enter your prices below to see it.</p>{% endif %}</article>
+  <article class="tile"><h2>Slowed servers</h2><p class="big">{{ d.slowed }}</p><p class="muted">had their {{ d.set.monthGb }} GB</p></article>
+</section>
+
+<section class="card" aria-labelledby="sw-title">
+  <h2 id="sw-title">Switches</h2>
+  <ul class="switches">
+    <li><div><strong>{% if d.set.closed %}It takes no new servers{% else %}It takes new servers{% endif %}</strong><p class="muted small">{% if d.set.closed %}Those that used it this month go on.{% else %}Stop this when it gets too full. Those that used it this month go on.{% endif %}</p></div>
+    {% if d.set.closed %}{{ post("/public/switch", "Take new servers", "do", "open", "") }}{% else %}{{ post("/public/switch", "Stop taking new servers", "do", "close", "") }}{% endif %}</li>
+    <li><div><strong>{% if d.set.stopped %}Everything is stopped{% else %}It serves everybody{% endif %}</strong><p class="muted small">{% if d.set.stopped %}Nobody without a code of yours gets through.{% else %}Stopping cuts everybody off at once, films too. Servers with a code of yours stay.{% endif %}</p></div>
+    {% if d.set.stopped %}{{ post("/public/switch", "Start again", "do", "start", "primary") }}{% else %}{{ post("/public/switch", "Stop everything now", "do", "stop", "danger") }}{% endif %}</li>
+    <li><div><strong>It is a relay for everybody</strong><p class="muted small">Private means: only servers with a code of yours, as before. What is written here is kept.</p></div>
+    {{ post("/public/switch", "Make it private again", "do", "off", "") }}</li>
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="code-title">
+  <h2 id="code-title">Public code</h2>
+  <p>With this a server can use the relay: Settings, Away from home, Add a relay. It is no secret.</p>
+  {% if d.code %}<ul class="addrs"><li><code>{{ d.code }}</code> <button class="btn small" type="button" data-copy="{{ d.code }}">Copy</button></li></ul>
+  {% if d.page %}<p class="muted small">Everybody can see how it is at <a href="{{ d.page }}" rel="noopener noreferrer" target="_blank">{{ d.page }}</a>.</p>{% endif %}
+  {% else %}<p class="note warn">It has no address yet.</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="days-title">
+  <div class="card-head"><h2 id="days-title">Each day this month</h2><p class="muted small">{% if d.top %}The tallest day: {{ d.top }}.{% else %}Nothing passed on yet.{% endif %}</p></div>
+  <svg class="days" viewBox="0 0 {{ d.daysWide }} 100" preserveAspectRatio="none" role="img" aria-labelledby="days-title">
+    {% for b in d.days %}<rect x="{{ b.x }}" y="{{ b.y }}" width="8" height="{{ b.h }}"><title>{{ b.title }}</title></rect>{% endfor %}
+  </svg>
+  <p class="muted small days-ends"><span>1</span><span>{{ d.lastDay }}</span></p>
+</section>
+
+<section class="card" aria-labelledby="who-title">
+  <h2 id="who-title">Who uses it</h2>
+  <p class="muted small">A server is known by its key alone. Its owner finds the same key under Away from home, so you can tell which one a report is about.{% if d.more %} The {{ d.shown }} busiest of {{ d.servers }}.{% endif %}</p>
+  <div class="table-wrap"><table class="table stacks">
+    <thead><tr><th scope="col">Server's key ends in</th><th scope="col" class="num">This month</th><th scope="col" class="num">Connections</th><th scope="col">Speed</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>{% for r in d.rows %}<tr><td><code title="{{ r.id }}">{{ r.tail }}</code></td><td class="num" data-th="This month">{{ r.bytes }}</td><td class="num" data-th="Connections">{{ r.circuits }}</td><td data-th="Speed">{{ r.speed }}</td><td><div class="row-actions">{{ post("/public/block", "Block", "who", r.id, "ghost small", r.tail) }}{{ post("/public/block", "Block its address too", "both", r.id, "ghost small", r.tail) }}</div></td></tr>{% else %}<tr><td colspan="5" class="empty">Nobody right now.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<section class="card" aria-labelledby="bl-title">
+  <h2 id="bl-title">Blocked</h2>
+  <p class="muted small">Blocked keys stay out on every relay that has this list: copy it to your other relays, or share it with people who run one.</p>
+  {% if d.blocked %}
+  <div class="table-wrap"><table class="table"><thead><tr><th scope="col">Key or address</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>
+    {% for b in d.blocked %}<tr><td><code>{{ b }}</code></td><td><div class="row-actions">{{ post("/public/unblock", "Unblock", "who", b, "ghost small", b) }}</div></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if d.keys %}<p><button class="btn small" type="button" data-copy="{{ d.keys }}">Copy the blocked keys</button></p>{% endif %}
+  {% else %}<p class="empty">Nobody is blocked.</p>{% endif %}
+  <form method="post" action="/public/block" class="stack medium">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field"><label for="b-who">Block these keys or addresses</label><textarea id="b-who" name="who" rows="2" required spellcheck="false" aria-describedby="b-h"></textarea><p class="hint" id="b-h">One on each line. A whole list can be pasted.</p></div>
+    <button class="btn" type="submit">Block</button>
+  </form>
+</section>
+
+<form method="post" action="/public" class="settings" novalidate>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <section class="card" aria-labelledby="set-title">
+    <h2 id="set-title">What people see</h2>
+    <div class="field"><label for="s-message">A message to everybody</label><textarea id="s-message" name="message" rows="2" maxlength="280" aria-describedby="s-message-h">{{ d.set.message }}</textarea><p class="hint" id="s-message-h">Servers show it to their owners within a quarter of an hour. Leave it empty for none.</p></div>
+    <div class="fields">
+      {% for f in d.texts %}<div class="field"><label for="s-{{ f.name }}">{{ f.label }}</label><input id="s-{{ f.name }}" name="{{ f.name }}" type="text" maxlength="{{ f.maxLen }}" value="{{ f.value }}" aria-describedby="s-{{ f.name }}-h"><p class="hint" id="s-{{ f.name }}-h">{{ f.hint }}</p></div>{% endfor %}
+    </div>
+  </section>
+  <section class="card" aria-labelledby="am-title">
+    <h2 id="am-title">Amounts and prices</h2>
+    <div class="fields">
+      {% for f in d.numbers %}<div class="field"><label for="s-{{ f.name }}">{{ f.label }}</label><div class="with-unit"><input id="s-{{ f.name }}" name="{{ f.name }}" type="text" inputmode="decimal" value="{{ f.value }}" aria-describedby="s-{{ f.name }}-h"><span class="unit">{{ f.unit }}</span></div><p class="hint" id="s-{{ f.name }}-h">{{ f.hint }}</p></div>{% endfor %}
+    </div>
+    <p class="muted small">How fast it is and how many servers it takes: <a href="/settings">Settings</a>.</p>
+  </section>
+  <div class="actions"><button class="btn primary" type="submit">Save</button></div>
+</form>
+
+{% endif %}
+{% endblock %}

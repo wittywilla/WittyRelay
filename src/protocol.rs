@@ -52,6 +52,43 @@ pub struct Offer {
     pub circuits: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
+    /// Said by a relay for everybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<About>,
+}
+
+/// What a relay for everybody says of itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct About {
+    pub region: String,
+    /// An e-mail address or page, also to report misuse.
+    pub contact: String,
+    pub rules: String,
+    pub privacy: String,
+    /// What whoever runs it wants everybody to know.
+    pub message: String,
+    /// It takes no servers it doesn't know.
+    pub closed: bool,
+    /// What a server may pass on in a month at full speed.
+    pub month_gb: i64,
+    /// Its month is used up: it introduces devices to servers and passes nothing on.
+    pub introductions: bool,
+}
+
+/// How a server stands with a relay for everybody.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Standing {
+    /// Passed on this month, and how much of it goes at full speed.
+    pub used_mb: i64,
+    pub most_mb: i64,
+    /// How fast it goes now that its month is used up. 0: at full speed.
+    pub slow_kbps: i64,
+    pub introductions: bool,
+    /// When a new month begins, in Unix seconds.
+    pub until: i64,
+    pub message: String,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -76,6 +113,9 @@ pub struct RegisterRequest {
         deserialize_with = "null_as_empty"
     )]
     pub invites: Vec<String>,
+    /// The answer to the puzzle a relay for everybody set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proof: String,
 }
 
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -86,7 +126,7 @@ fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RegisterResponse {
     pub ok: bool,
-    /// key | full | busy | bad | off
+    /// key | full | busy | bad | blocked | puzzle | closed | stopped
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -97,6 +137,11 @@ pub struct RegisterResponse {
     /// With busy: seconds until this relay takes a registration from that server again.
     #[serde(default, rename = "retryAfterSec", skip_serializing_if = "is_zero")]
     pub retry_after_sec: i64,
+    /// With puzzle: what to solve before asking again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub puzzle: Option<crate::puzzle::Puzzle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -18,6 +18,7 @@ use crate::codes::{Codes, Verdict};
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::protocol::{RegisterRequest, RegisterResponse};
+use crate::public::{No, PublicDesk};
 use crate::util::{Clock, dur_between, system_clock};
 
 /// One server that may hold a place, and the devices it said may reach it.
@@ -28,6 +29,8 @@ pub struct Registration {
     /// The keys of its open invitations.
     pub invites: HashSet<PeerId>,
     pub until: SystemTime,
+    /// It came with a code or key, so a public relay's amounts aren't for it.
+    pub by_code: bool,
 }
 
 /// The limits a registry works to; `Registry::apply` changes them while it runs.
@@ -62,7 +65,7 @@ impl RegistryLimits {
 pub trait Acl: Send + Sync {
     fn allow_reserve(&self, peer: &PeerId, addr: Option<&Multiaddr>) -> bool;
     fn allow_connect(&self, src: &PeerId, dest: &PeerId) -> bool;
-    /// `src` is there only to show an invitation: it gets the tight limits.
+    /// `src` is there only to show an invitation, or the relay only introduces: it gets the tight limits.
     fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool;
 }
 
@@ -71,10 +74,12 @@ pub struct Registry {
     lim: RwLock<RegistryLimits>,
     tries: Window,
     blocked: Mutex<HashSet<PeerId>>,
+    blocked_nets: Mutex<HashSet<IpAddr>>,
     now: Clock,
     m: Arc<Metrics>,
     allow_private: bool,
     pub codes: Codes,
+    pub public: PublicDesk,
 }
 
 impl Registry {
@@ -87,6 +92,7 @@ impl Registry {
             servers: Mutex::new(HashMap::new()),
             lim: RwLock::new(RegistryLimits::of(cfg)),
             blocked: Mutex::new(HashSet::new()),
+            blocked_nets: Mutex::new(HashSet::new()),
             tries: Window::new(
                 cfg.limits.register_per_minute as usize,
                 Duration::from_secs(60),
@@ -97,6 +103,7 @@ impl Registry {
             m,
             allow_private: cfg.allow_private,
             codes: Codes::none(),
+            public: PublicDesk::none(),
         }
     }
 
@@ -144,7 +151,9 @@ impl Registry {
         if let Err(after) = self.tries.allow_or(&format!("ip:{}", net_of(ip))) {
             return busy(after);
         }
-        if self.blocked.lock().unwrap().contains(&server) {
+        if self.blocked.lock().unwrap().contains(&server)
+            || self.blocked_nets.lock().unwrap().contains(&net_of(ip))
+        {
             return refuse(
                 "blocked",
                 "This relay's operator has stopped serving this server.",
@@ -153,7 +162,25 @@ impl Registry {
         if req.v != 1 {
             return refuse("bad", "This relay speaks version 1 of the registration.");
         }
-        if !self.key_ok(&lim, &req.key) {
+        let mut by_code = true;
+        if req.key.is_empty() && self.public.on() {
+            by_code = false;
+            let here = self.servers.lock().unwrap().contains_key(&server);
+            match self.public.lets_in(&server, here, &req.proof, (self.now)()) {
+                Ok(()) => {}
+                Err(No::Stopped) => {
+                    return refuse("stopped", "This public relay is switched off for now.");
+                }
+                Err(No::Closed) => {
+                    return refuse("closed", "This public relay takes no new servers for now.");
+                }
+                Err(No::Puzzle(puzzle)) => {
+                    let mut res = refuse("puzzle", "Solve the puzzle and ask again.");
+                    res.puzzle = Some(puzzle);
+                    return res;
+                }
+            }
+        } else if !self.key_ok(&lim, &req.key) {
             match self.codes.admits(&req.key, &server) {
                 Verdict::In => {}
                 Verdict::Full => {
@@ -181,7 +208,12 @@ impl Registry {
             read.filter(has_ed25519_key).collect()
         };
         let (devices, invites) = (ids(&req.devices), ids(&req.invites));
-        let name = clean_name(&req.name, 60);
+        // A relay for everybody has no business knowing what somebody calls their server.
+        let name = if by_code {
+            clean_name(&req.name, 60)
+        } else {
+            String::new()
+        };
 
         let mut servers = self.servers.lock().unwrap();
         let now = (self.now)();
@@ -212,8 +244,13 @@ impl Registry {
                 devices,
                 invites,
                 until: now + lim.ttl,
+                by_code,
             },
         );
+        let standing = (!by_code).then(|| {
+            self.public.came(&server, now);
+            self.public.standing(&server, ip, lim.per_ip as i64, now)
+        });
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
@@ -223,11 +260,14 @@ impl Registry {
         RegisterResponse {
             ok: true,
             ttl_sec: lim.ttl.as_secs() as i64,
+            standing,
             ..Default::default()
         }
     }
 
     fn expire_locked(&self, servers: &mut HashMap<PeerId, Registration>, now: SystemTime) {
+        let per_ip = self.lim.read().unwrap().per_ip as i64;
+        self.public.count(&self.m, servers, per_ip, now);
         servers.retain(|_, s| now <= s.until);
         self.m
             .servers
@@ -275,6 +315,36 @@ impl Registry {
 
     pub fn blocked(&self) -> Vec<PeerId> {
         self.blocked.lock().unwrap().iter().copied().collect()
+    }
+
+    /// Refuses every server at this address (an IPv6 home counts as one).
+    pub fn block_net(&self, ip: IpAddr) {
+        let net = net_of(ip);
+        self.blocked_nets.lock().unwrap().insert(net);
+        let there: Vec<PeerId> = {
+            let servers = self.servers.lock().unwrap();
+            let at = servers.iter().filter(|(_, s)| net_of(s.ip) == net);
+            at.map(|(id, _)| *id).collect()
+        };
+        self.cut_off(&there);
+    }
+
+    pub fn unblock_net(&self, ip: &IpAddr) -> bool {
+        self.blocked_nets.lock().unwrap().remove(ip)
+    }
+
+    pub fn blocked_nets(&self) -> Vec<IpAddr> {
+        self.blocked_nets.lock().unwrap().iter().copied().collect()
+    }
+
+    /// Cuts off everybody who came without a code.
+    pub fn stop_public(&self) {
+        let there: Vec<PeerId> = {
+            let servers = self.servers.lock().unwrap();
+            let open = servers.iter().filter(|(_, s)| !s.by_code);
+            open.map(|(id, _)| *id).collect()
+        };
+        self.cut_off(&there);
     }
 
     /// Takes the blocked set as it was kept (at start).
@@ -361,9 +431,10 @@ impl Acl for Registry {
 
     fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool {
         let servers = self.servers.lock().unwrap();
-        servers
-            .get(dest)
-            .is_some_and(|s| s.invites.contains(src) && !s.devices.contains(src))
+        servers.get(dest).is_some_and(|s| {
+            (s.invites.contains(src) && !s.devices.contains(src))
+                || (!s.by_code && self.public.introduces_only())
+        })
     }
 }
 
