@@ -23,6 +23,7 @@ pub mod config;
 #[cfg(feature = "web")]
 pub mod control;
 pub mod desk;
+pub mod dialback;
 pub mod guard;
 pub mod health;
 #[cfg(feature = "web")]

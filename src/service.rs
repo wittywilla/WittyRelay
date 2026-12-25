@@ -58,6 +58,7 @@ mod behaviour {
         pub(super) identify: identify::Behaviour,
         pub(super) ping: ping::Behaviour,
         pub(super) stream: libp2p_stream::Behaviour,
+        pub(super) dialback: crate::dialback::Behaviour,
     }
 }
 use behaviour::{Behaviour, BehaviourEvent};
@@ -398,6 +399,7 @@ impl Relay {
             ),
             ping: ping::Behaviour::default(),
             stream: streams,
+            dialback: crate::dialback::Behaviour::default(),
         };
         let mut swarm = SwarmBuilder::with_existing_identity(key)
             .with_tokio()
