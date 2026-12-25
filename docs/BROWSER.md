@@ -59,3 +59,7 @@ for (let piece; (piece = await a.next()); ) …          // await a.stop() when 
 - Browsers without WebRTC, and networks that let no UDP out, can't do any of this.
 
 `testbed/web/try.py` does all of it with a real browser between two simulated routers.
+
+`testbed/web/safari.sh <folder>` tries the browser's half in a Mac's own WebKit, the engine Safari has, against an answering
+end on the same computer (`examples/webend.rs`). It needs no server and nothing leaves the computer. It shows that WebKit
+connects, reads large answers and stops them; it doesn't show routers, relays or an iPhone.
