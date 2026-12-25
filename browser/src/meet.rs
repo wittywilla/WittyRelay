@@ -75,7 +75,7 @@ pub fn usable(server: PeerId, addrs: &[String]) -> Vec<Multiaddr> {
         }
         // Never this computer, and never where a service is.
         let fits = socket(&addr).is_some_and(|a| {
-            !a.ip().is_loopback()
+            (cfg!(feature = "here") || !a.ip().is_loopback())
                 && !a.ip().is_unspecified()
                 && (a.port() >= 1024 || relay_of(&addr).is_some())
         });

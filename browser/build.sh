@@ -7,7 +7,7 @@ set -eu
 out=$1
 cd "$(dirname "$0")"
 export RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\""
-cargo build --release --target wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown ${FEATURES:+--features "$FEATURES"}
 target=$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 "${WASM_BINDGEN:-wasm-bindgen}" --target web --out-dir "$out" "$target/wasm32-unknown-unknown/release/wittyrelay_browser.wasm"
 if command -v wasm-opt >/dev/null; then
