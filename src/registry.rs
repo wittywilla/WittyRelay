@@ -25,6 +25,8 @@ pub struct Registration {
     pub name: String,
     pub ip: IpAddr,
     pub devices: HashSet<PeerId>,
+    /// The keys of its open invitations.
+    pub invites: HashSet<PeerId>,
     pub until: SystemTime,
 }
 
@@ -60,6 +62,8 @@ impl RegistryLimits {
 pub trait Acl: Send + Sync {
     fn allow_reserve(&self, peer: &PeerId, addr: Option<&Multiaddr>) -> bool;
     fn allow_connect(&self, src: &PeerId, dest: &PeerId) -> bool;
+    /// `src` is there only to show an invitation: it gets the tight limits.
+    fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool;
 }
 
 pub struct Registry {
@@ -169,19 +173,14 @@ impl Registry {
         if let Err(after) = self.tries.allow_or(&format!("id:{server}")) {
             return busy(after);
         }
-        if req.devices.len() > lim.devices_per_server {
+        if req.devices.len() + req.invites.len() > lim.devices_per_server {
             return refuse("bad", "Too many devices listed for this relay.");
         }
-        let mut devices = HashSet::new();
-        for d in &req.devices {
-            let Ok(id) = d.parse::<PeerId>() else {
-                continue;
-            };
-            if !has_ed25519_key(&id) {
-                continue;
-            }
-            devices.insert(id);
-        }
+        let ids = |list: &[String]| -> HashSet<PeerId> {
+            let read = list.iter().filter_map(|d| d.parse::<PeerId>().ok());
+            read.filter(has_ed25519_key).collect()
+        };
+        let (devices, invites) = (ids(&req.devices), ids(&req.invites));
         let name = clean_name(&req.name, 60);
 
         let mut servers = self.servers.lock().unwrap();
@@ -211,6 +210,7 @@ impl Registry {
                 name,
                 ip,
                 devices,
+                invites,
                 until: now + lim.ttl,
             },
         );
@@ -348,7 +348,7 @@ impl Acl for Registry {
         let servers = self.servers.lock().unwrap();
         if let Some(s) = servers.get(dest)
             && (self.now)() < s.until
-            && s.devices.contains(src)
+            && (s.devices.contains(src) || s.invites.contains(src))
         {
             return true;
         }
@@ -357,6 +357,13 @@ impl Acl for Registry {
             self.m.usage.of(dest).refused("connect", (self.now)());
         }
         false
+    }
+
+    fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool {
+        let servers = self.servers.lock().unwrap();
+        servers
+            .get(dest)
+            .is_some_and(|s| s.invites.contains(src) && !s.devices.contains(src))
     }
 }
 
@@ -587,6 +594,7 @@ mod tests {
             key: key.into(),
             name: String::new(),
             devices,
+            ..RegisterRequest::default()
         }
     }
 
@@ -745,7 +753,7 @@ mod tests {
                 cfg.limits.register_per_minute = 1 << 30;
                 cfg.limits.devices_per_server = 4;
                 let reg = Registry::new(&cfg, Arc::new(Metrics::new()));
-                let r = RegisterRequest { v, key: key.clone(), name, devices: devices.clone() };
+                let r = RegisterRequest { v, key: key.clone(), name, devices: devices.clone(), ..RegisterRequest::default() };
                 let res = reg.register(id(2), ip("203.0.113.5"), &r);
                 prop_assert_eq!(res.ok, v == 1 && key == TEST_KEY && devices.len() <= 4);
                 if !res.ok {

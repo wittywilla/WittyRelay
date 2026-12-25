@@ -141,6 +141,7 @@ async fn main() {
                     key: "not-a-key-this-relay-knows".into(),
                     name: "wrong key".into(),
                     devices: vec![],
+                    invites: vec![],
                 },
             )
             .await;

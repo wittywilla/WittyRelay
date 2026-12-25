@@ -69,6 +69,13 @@ pub struct RegisterRequest {
     pub name: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub devices: Vec<String>,
+    /// The keys of its open invitations: they get through only to show one, on tighter limits than a device.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub invites: Vec<String>,
 }
 
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {

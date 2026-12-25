@@ -637,3 +637,33 @@ async fn usage_is_kept_per_server_and_one_can_be_stopped() {
     assert!(a.register(&r2, &req(TEST_KEY, &[dev.id])).await.ok);
     assert!(r2.snapshot().blocked.is_empty());
 }
+
+#[tokio::test]
+async fn an_invitations_key_gets_little_and_never_keeps_devices_out() {
+    let mut cfg = test_config();
+    cfg.limits.circuits = 4;
+    let r = start_relay(cfg).await;
+    let (srv, dev) = (node(2), node(3));
+    srv.serve_echo();
+    let guests = [node(4), node(5), node(6)];
+    let mut rq = req(TEST_KEY, &[dev.id]);
+    rq.invites = guests.iter().map(|g| g.id.to_string()).collect();
+    assert!(srv.register(&r, &rq).await.ok);
+    srv.reserve(&r).await.unwrap();
+    // Enough to show an invitation, and no film.
+    guests[2].through(&r, srv.id, 16 << 10).await.unwrap();
+    guests[2]
+        .through(&r, srv.id, 2 << 20)
+        .await
+        .expect_err("an invitation's key got two megabytes through");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Half of the server's circuits, and not one more.
+    let at = tcp_addr(&r);
+    let one = guests[0].open_echo_via(&at, srv.id).await.unwrap();
+    let two = guests[1].open_echo_via(&at, srv.id).await.unwrap();
+    assert!(guests[2].open_echo_via(&at, srv.id).await.is_err());
+    dev.through(&r, srv.id, 2 << 20)
+        .await
+        .expect("a device was kept out");
+    drop((one, two));
+}
