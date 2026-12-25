@@ -1050,6 +1050,24 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
             done.after = device.path();
             if quick < 4 {
                 (done.gap, done.words) = (None, "the film stayed slow".into());
+                return Ok(done);
+            }
+            // It has to stay quick: either end closes connections it doesn't need after a while.
+            let (since, mut slow, mut longest) = (Instant::now(), 0, 0.0_f64);
+            while since.elapsed() < Duration::from_secs(60) {
+                let from = Instant::now();
+                let came = get(&at, port, &secret, PIECE, Duration::from_secs(15)).await;
+                let took = from.elapsed();
+                longest = longest.max(took.as_secs_f64());
+                if came.is_err() || took > Duration::from_millis(PIECE * 8 / FILM_KBPS) {
+                    slow += 1;
+                }
+                sleep(Duration::from_millis(PIECE * 8 / FILM_KBPS).saturating_sub(took)).await;
+            }
+            done.after = device.path();
+            done.words = format!("then {slow} slow pieces in a minute, the longest {longest:.1} s");
+            if slow > 0 {
+                done.gap = None;
             }
             return Ok(done);
         }
