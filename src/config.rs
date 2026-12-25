@@ -11,7 +11,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
 use libp2p::Multiaddr;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
@@ -125,7 +124,10 @@ impl PartialEq for Tap {
 pub struct Config {
     pub name: String,
     pub note: String,
+    /// UDP and TCP. 0: 443, or 4001 where that is taken.
     pub port: i64,
+    /// This computer's public addresses or names, when they aren't found by themselves.
+    pub address: Vec<String>,
     pub listen: Vec<String>,
     pub announce: Vec<String>,
     pub http: String,
@@ -137,11 +139,16 @@ pub struct Config {
     #[serde(rename = "registerTTL")]
     pub register_ttl: Dur,
     pub metrics_token: String,
+    /// Where the page everybody may see of a public relay is served, such as ":80".
+    pub state: String,
     pub log_level: String,
     pub admin: Admin,
-    /// The access key this start made, to be shown once.
+    /// Whether this relay may be opened to everybody. A server's own relay never is.
     #[serde(skip)]
-    pub new_key: Option<String>,
+    pub for_everybody: bool,
+    /// The key of the first code, when a server made it beforehand (its install line).
+    #[serde(skip)]
+    pub first_key: Option<[u8; 16]>,
     /// For tests: how long a registration may take.
     #[serde(skip)]
     pub register_wait: Option<Duration>,
@@ -155,10 +162,11 @@ impl Default for Config {
         Config {
             name: "WittyRelay".into(),
             note: String::new(),
-            port: 4001,
+            port: 0,
+            address: vec![],
             listen: vec![],
             announce: vec![],
-            http: ":8080".into(),
+            http: "127.0.0.1:8080".into(),
             data_dir: default_data_dir(),
             access: "key".into(),
             keys: vec![],
@@ -166,9 +174,11 @@ impl Default for Config {
             limits: Limits::default(),
             register_ttl: Dur(Duration::from_secs(15 * 60)),
             metrics_token: String::new(),
+            state: String::new(),
             log_level: "info".into(),
             admin: Admin::default(),
-            new_key: None,
+            for_everybody: false,
+            first_key: None,
             register_wait: None,
             tap: Tap::default(),
         }
@@ -208,8 +218,11 @@ pub fn config_path_with(get: &dyn Fn(&str) -> Option<String>) -> (PathBuf, bool)
 
 /// `/data` where it is there (the container's volume), else a folder of this user's own.
 fn default_data_dir() -> String {
-    if Path::new("/data").is_dir() {
-        return "/data".into();
+    // The container's volume, then where the installer puts it: the command line finds the relay that runs there.
+    for place in ["/data", "/var/lib/wittyrelay", "/usr/local/var/wittyrelay"] {
+        if Path::new(place).is_dir() {
+            return place.into();
+        }
     }
     let own = getenv("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
@@ -222,61 +235,9 @@ fn default_data_dir() -> String {
     )
 }
 
-/// Reads the file (if any) and the environment. A relay that needs keys and was
-/// given none uses one of its own, made the first time and kept in the data folder.
+/// Reads the file (if any) and the environment.
 pub fn load() -> Result<Config, (Config, String)> {
-    with_own_key(load_with(&getenv, &|p| std::fs::read(p)))
-}
-
-/// Gives a configuration whose only fault is having no key the relay's own.
-fn with_own_key(loaded: Result<Config, (Config, String)>) -> Result<Config, (Config, String)> {
-    let Err((mut c, why)) = loaded else {
-        return loaded;
-    };
-    let only_the_key = c.access == "key" && c.keys.is_empty() && c.check() == Err(why.clone());
-    if !only_the_key || getenv("WITTYRELAY_KEYS_FILE").is_some() {
-        return Err((c, why));
-    }
-    match own_key(&c.data_dir) {
-        Ok((key, new)) => {
-            c.new_key = new.then(|| key.clone());
-            c.keys = vec![key];
-            match c.check() {
-                Ok(()) => Ok(c),
-                Err(e) => Err((c, e)),
-            }
-        }
-        Err(e) => Err((c, e)),
-    }
-}
-
-/// Adds the relay's own key, if it made one, to a key relay that names none.
-pub fn fill_own_key(c: &mut Config) {
-    if c.access == "key"
-        && c.keys.is_empty()
-        && let Ok(key) = std::fs::read_to_string(Path::new(&c.data_dir).join("access.key"))
-    {
-        c.keys = vec![key.trim().to_string()];
-    }
-}
-
-/// The key in `access.key`, and whether it was made now.
-fn own_key(dir: &str) -> Result<(String, bool), String> {
-    let path = Path::new(dir).join("access.key");
-    let kept = |e: std::io::Error| format!("keeping an access key in {dir}: {e}");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok((text.trim().to_string(), false)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut b = [0u8; 24];
-            crate::util::fill_random(&mut b);
-            let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
-            crate::settings::make_private_dir(Path::new(dir)).map_err(kept)?;
-            crate::settings::write_atomic(&path, format!("{key}\n").as_bytes())
-                .map_err(|e| format!("keeping an access key in {dir}: {e}"))?;
-            Ok((key, true))
-        }
-        Err(e) => Err(kept(e)),
-    }
+    load_with(&getenv, &|p| std::fs::read(p))
 }
 
 pub type ReadFile<'a> = &'a dyn Fn(&str) -> std::io::Result<Vec<u8>>;
@@ -345,6 +306,7 @@ impl Config {
         s("WITTYRELAY_NAME", &mut self.name);
         s("WITTYRELAY_NOTE", &mut self.note);
         n("WITTYRELAY_PORT", &mut self.port);
+        l("WITTYRELAY_ADDRESS", &mut self.address);
         l("WITTYRELAY_LISTEN", &mut self.listen);
         l("WITTYRELAY_ANNOUNCE", &mut self.announce);
         s("WITTYRELAY_HTTP", &mut self.http);
@@ -373,8 +335,15 @@ impl Config {
                 Err(_) => unreadable.push("WITTYRELAY_METRICS_TOKEN_FILE".into()),
             }
         }
+        if let Some(key) = lookup(get, "WITTYRELAY_FIRST_KEY") {
+            match crate::code::key_of(&key) {
+                Some(key) => self.first_key = Some(key),
+                None => unreadable.push("WITTYRELAY_FIRST_KEY".into()),
+            }
+        }
         s("WITTYRELAY_LOG_LEVEL", &mut self.log_level);
         s("WITTYRELAY_ADMIN", &mut self.admin.listen);
+        s("WITTYRELAY_STATE", &mut self.state);
         l("WITTYRELAY_ADMIN_HOSTS", &mut self.admin.hosts);
         if let Some(v) = lookup(get, "WITTYRELAY_ALLOW_PRIVATE") {
             self.allow_private =
@@ -406,7 +375,7 @@ impl Config {
         n("WITTYRELAY_MEMORY_MIB", &mut lim.memory_mib);
         if !unreadable.is_empty() {
             return Err(format!(
-                "couldn't read the file named by {}",
+                "couldn't read what is named by {}",
                 unreadable.join(", ")
             ));
         }
@@ -420,27 +389,30 @@ impl Config {
     /// Refuses a configuration that would run badly or unsafely.
     pub fn check(&self) -> Result<(), String> {
         let mut errs: Vec<String> = vec![];
-        if self.port < 1 || self.port > 65535 {
+        // 0: 443, or 4001 where that is taken.
+        if self.port < 0 || self.port > 65535 {
             errs.push(format!("port {} is not a port", self.port));
         }
         match self.access.as_str() {
             "open" => {}
             "key" => {
-                if self.keys.is_empty() {
-                    errs.push("access is \"key\" but no keys are set (WITTYRELAY_KEYS); make one with: wittyrelay key".into());
-                }
                 for k in &self.keys {
                     if k.len() < 16 {
-                        errs.push("an access key is shorter than 16 characters: make one with: wittyrelay key".into());
+                        errs.push("an access key in WITTYRELAY_KEYS is shorter than 16 characters. Leave the setting out and use relay codes instead: wittyrelay code".into());
                         break;
                     }
                     if k.to_lowercase().starts_with("change-me") {
-                        errs.push("an access key is still the example's placeholder: make one with: wittyrelay key".into());
+                        errs.push("an access key in WITTYRELAY_KEYS is still an example's. Leave the setting out and use relay codes instead: wittyrelay code".into());
                         break;
                     }
                 }
             }
             other => errs.push(format!("access must be \"open\" or \"key\", not {other:?}")),
+        }
+        for a in &self.address {
+            if crate::code::Place::read(a).is_none() {
+                errs.push(format!("{a:?} is not an IP address or a name"));
+            }
         }
         for a in self.listen.iter().chain(self.announce.iter()) {
             if Multiaddr::from_str(a).is_err() {
@@ -570,11 +542,6 @@ mod tests {
                 && c.announce.len() == 2
                 && c.access == "open"
         );
-        let bad = Config::default();
-        assert!(
-            bad.check().unwrap_err().contains("wittyrelay key"),
-            "a key relay with no keys"
-        );
         let mut c = Config::default();
         let e: HashMap<&str, &str> = [("WITTYRELAY_KBPS", "fast")].into();
         assert!(
@@ -583,39 +550,14 @@ mod tests {
         );
     }
 
-    /// A key relay given no key never lets anyone in without one: it makes its own and keeps it.
     #[test]
-    fn a_relay_given_no_key_makes_one_and_keeps_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let bare = Config {
-            data_dir: dir.path().display().to_string(),
-            ..Config::default()
-        };
-        let why = bare.check().unwrap_err();
-        let first = with_own_key(Err((bare.clone(), why.clone()))).unwrap();
-        assert!(first.access == "key" && first.keys.len() == 1 && first.keys[0].len() >= 16);
-        assert_eq!(first.new_key.as_ref(), Some(&first.keys[0]));
-        let again = with_own_key(Err((bare.clone(), why))).unwrap();
-        assert_eq!((again.keys, again.new_key), (first.keys, None));
-        // Any other fault is still a fault.
-        let bad = Config { port: 0, ..bare };
-        let why = bad.check().unwrap_err();
-        assert!(with_own_key(Err((bad, why))).is_err());
-    }
-
-    #[test]
-    fn the_example_placeholder_key_is_refused() {
-        let mut c = Config::default();
-        c.keys = vec!["change-me-run-wittyrelay-key".into()];
-        assert!(c.check().unwrap_err().contains("placeholder"));
-    }
-
-    #[test]
-    fn the_example_config_file_is_read_and_its_placeholder_key_refused() {
-        let text = include_str!("../deploy/wittyrelay.example.json");
-        let c = parse_file(text).unwrap();
-        assert_eq!(c.keys, vec!["change-me-run-wittyrelay-key".to_string()]);
-        assert!(c.check().unwrap_err().contains("placeholder"));
+    fn the_example_config_file_works_as_it_is() {
+        let c = parse_file(include_str!("../deploy/wittyrelay.example.json")).unwrap();
+        c.check().unwrap();
+        assert!(
+            c.keys.is_empty(),
+            "a key everyone could read in the example"
+        );
     }
 
     #[test]

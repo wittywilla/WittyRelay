@@ -146,13 +146,17 @@ pub async fn bind(addr: &str) -> std::io::Result<TcpListener> {
 
 /// Serves until `stop` is notified; open connections get a few seconds to finish.
 pub async fn serve(listener: TcpListener, handler: Handler, max_body: usize, stop: Arc<Notify>) {
+    // Nobody needs this many at once, and a stranger could hold more than the relay can carry.
+    let places = Arc::new(tokio::sync::Semaphore::new(128));
     loop {
         tokio::select! {
             _ = stop.notified() => return,
             acc = listener.accept() => {
                 let Ok((sock, remote)) = acc else { continue };
+                let Ok(place) = places.clone().try_acquire_owned() else { continue };
                 let h = handler.clone();
                 tokio::spawn(async move {
+                    let _place = place;
                     let io = TokioIo::new(sock);
                     let svc = service_fn(move |req: hyper::Request<Incoming>| {
                         let h = h.clone();

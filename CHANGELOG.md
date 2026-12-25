@@ -4,6 +4,18 @@
 
 ### New
 
+- **Browsers can come in too**, on the same UDP port and without a certificate from anybody: a web page reaches a server
+  through the relay, and straight wherever the routers allow it. A relay for everybody only introduces pages to servers
+  and passes nothing else on. A page opens files, links and QR codes. The page's half is `browser/`, described in [docs/BROWSER.md](docs/BROWSER.md).
+- **`.wittyrelay` files**, in `file/` and described in `docs/FILE.md`: an invitation or a relay code to send or to put on a USB stick, signed by the server it is for and locked with a password.
+- **One code instead of an address and a key.** `wittyrelay code` shows a text and a QR with all a server needs. Each code is its own: it has a name, lets in as many servers as you say, and can be taken back at once.
+- **One line installs it** on a Linux computer with systemd: `install.sh` puts the program in its place, starts it with the computer, opens the port in this computer's firewall and shows the code. `--remove` takes all of it away again.
+- **A server knows whether it can be reached from outside**, also when this is the only relay it uses: the relay calls it
+  back when asked, and only at the address the server itself is connected from.
+- **One port, 443, for everything:** UDP for speed, and TCP that is TLS from its first byte for hotels, offices and schools that let nothing else out.
+- **Films keep their speed on lines that lose packets**, such as Wi-Fi and mobile networks, and a connection goes on when the server's address changes. The QUIC transport is ours for that: `quic/`.
+- **After a restart, servers and devices know at once** that their old connections are gone.
+- **`testbed/run`** tries the real programs over 24 simulated networks and says what connects.
 - **Easier to run your own.** `docker compose up` builds and starts it, the plain program keeps its data in your own folder, and an access key is made on the first start when none is named.
 - **The log no longer holds anyone's address.**
 - **Sign-in and first-run are one centred card** with the relay's mark and name (the name you gave it, if any), its messages and the version inside it.

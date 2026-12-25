@@ -312,5 +312,6 @@ pub fn req(key: &str, devices: &[PeerId]) -> RegisterRequest {
         key: key.into(),
         name: String::new(),
         devices: devices.iter().map(|d| d.to_string()).collect(),
+        ..RegisterRequest::default()
     }
 }

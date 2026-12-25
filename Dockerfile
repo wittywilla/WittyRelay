@@ -14,6 +14,9 @@ RUN apk add --no-cache musl-dev zig cmake make perl \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY code ./code
+COPY file ./file
+COPY quic ./quic
 ENV WITTYRELAY_VERSION=${VERSION} CARGO_TARGET_DIR=/target
 RUN case "$TARGETARCH" in \
       amd64) t=x86_64-unknown-linux-musl ;; \
@@ -29,9 +32,10 @@ FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/wittyrelay /usr/local/bin/wittyrelay
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
-ENV WITTYRELAY_DATA_DIR=/data WITTYRELAY_HTTP=:8080
+ENV WITTYRELAY_DATA_DIR=/data
 VOLUME ["/data"]
-# 8081 is the admin page: off unless WITTYRELAY_ADMIN is set (README, "Admin page").
-EXPOSE 4001/udp 4001/tcp 8080/tcp 8081/tcp
+# Docker lets a program without rights open port 443 in a container of its own. 8081 is the admin page: off unless
+# WITTYRELAY_ADMIN is set (docs/ADMIN.md).
+EXPOSE 443/udp 443/tcp 8081/tcp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/usr/local/bin/wittyrelay", "health"]
 ENTRYPOINT ["/usr/local/bin/wittyrelay"]

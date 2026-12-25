@@ -569,7 +569,6 @@ impl ConnectionHandler for Handler {
                     inbound_circuit_req,
                     src_peer_id,
                     src_connection_id,
-                    &self.config,
                 ));
                 self.queued_events
                     .push_back(ConnectionHandlerEvent::OutboundSubstreamRequest {
@@ -597,6 +596,7 @@ impl ConnectionHandler for Handler {
                 dst_stream,
                 dst_pending_data,
             } => {
+                let limits = inbound_circuit_req.limits();
                 self.circuit_accept_futures.push(
                     inbound_circuit_req
                         .accept()
@@ -608,6 +608,7 @@ impl ConnectionHandler for Handler {
                             dst_peer_id,
                             dst_stream,
                             dst_pending_data,
+                            limits,
                         })
                         .map_err(move |e| (circuit_id, dst_peer_id, e))
                         .boxed(),
@@ -788,9 +789,8 @@ impl ConnectionHandler for Handler {
                         dst_peer_id,
                         dst_stream,
                         dst_pending_data,
+                        limits: (max_circuit_duration, max_circuit_bytes),
                     } = parts;
-                    let max_circuit_duration = self.config.limits.duration();
-                    let max_circuit_bytes = self.config.limits.bytes();
                     let pacer = self.config.pacer.clone();
                     let server_use = self.config.pacer.usage_of(&dst_peer_id);
 
@@ -942,6 +942,7 @@ struct CircuitParts {
     dst_peer_id: PeerId,
     dst_stream: Stream,
     dst_pending_data: Bytes,
+    limits: (Duration, u64),
 }
 
 /// Holds everything we know about a to-be-issued `CONNECT` request to a peer.
@@ -960,15 +961,15 @@ impl PendingConnect {
         inbound_circuit_req: inbound_hop::CircuitReq,
         src_peer_id: PeerId,
         src_connection_id: ConnectionId,
-        config: &Config,
     ) -> Self {
+        let (max_circuit_duration, max_circuit_bytes) = inbound_circuit_req.limits();
         Self {
             circuit_id,
             inbound_circuit_req,
             src_peer_id,
             src_connection_id,
-            max_circuit_duration: config.limits.duration(),
-            max_circuit_bytes: config.limits.bytes(),
+            max_circuit_duration,
+            max_circuit_bytes,
         }
     }
 }

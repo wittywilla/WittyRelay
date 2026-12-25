@@ -119,6 +119,17 @@ pub struct CircuitReq {
 }
 
 impl CircuitReq {
+    /// Other limits than the relay's own, for this circuit.
+    pub(crate) fn limit(&mut self, (duration, bytes): (Duration, u64)) {
+        self.max_circuit_duration = duration;
+        self.max_circuit_bytes = bytes;
+    }
+
+    /// How long this circuit may last, and how much may pass each way.
+    pub(crate) fn limits(&self) -> (Duration, u64) {
+        (self.max_circuit_duration, self.max_circuit_bytes)
+    }
+
     pub fn dst(&self) -> PeerId {
         self.dst
     }

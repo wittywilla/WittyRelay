@@ -2,7 +2,14 @@
 // Copyright (C) 2026 WittyWilla and contributors
 
 //! wittyrelay            run (configured by file and environment: see README)
-//! wittyrelay key        print a new access key for a server
+//! wittyrelay code       show the relay code, as text and QR, to give to a server
+//! wittyrelay code new [name] [servers]   make another one
+//! wittyrelay codes      list the codes and how many servers use each
+//! wittyrelay take-back <code's id>       take one back: its servers are cut off at once
+//! wittyrelay status     whether it runs, where, and for how many
+//! wittyrelay public     open this relay to everybody, and look after it
+//! wittyrelay list-key <file>             make the key that signs a list of public relays
+//! wittyrelay list-sign <file> <relays>   sign one: relays is a JSON file, the signed list is printed
 //! wittyrelay id         print the relay's ID (making its key if there is none)
 //! wittyrelay health     exit 0 if the relay on this machine answers (for Docker)
 //! wittyrelay admin-password   set the admin page's password, read from standard input
@@ -13,13 +20,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
+use serde_json::json;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
 
 use wittyrelay::VERSION;
 use wittyrelay::admin;
 use wittyrelay::config::{self, Config};
+use wittyrelay::control;
 use wittyrelay::http;
 use wittyrelay::httpd;
 use wittyrelay::logring::{Level, LogRing, Logger};
@@ -36,15 +45,9 @@ fn main() -> ExitCode {
 
 fn command(name: &str) -> u8 {
     match name {
-        "key" => {
-            let mut b = [0u8; 24];
-            wittyrelay::util::fill_random(&mut b);
-            println!(
-                "{}",
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
-            );
-            0
-        }
+        "code" | "codes" | "take-back" | "status" => talk(name),
+        "public" => public(),
+        "list-key" | "list-sign" => list(name),
         "id" => {
             let cfg = match config::load() {
                 Ok(c) => c,
@@ -72,7 +75,15 @@ fn command(name: &str) -> u8 {
         }
         "help" | "-h" | "--help" => {
             println!(
-                "wittyrelay [key|id|health|admin-password|version]: see README.md for the configuration"
+                "wittyrelay                          run
+wittyrelay code                     show the relay code, to give to a server
+wittyrelay code new [name] [n]      make another one, for up to n servers
+wittyrelay public                   open this relay to everybody, and look after it
+wittyrelay codes                    list them
+wittyrelay take-back <id>           take one back; its servers are cut off at once
+wittyrelay status                   whether it runs, where, and for how many
+wittyrelay admin-password           set the admin page's password
+wittyrelay id | health | version"
             );
             0
         }
@@ -83,12 +94,348 @@ fn command(name: &str) -> u8 {
     }
 }
 
+/// The data folder, whatever else is wrong with the configuration.
+fn data_dir() -> String {
+    match config::load() {
+        Ok(c) | Err((c, _)) => c.data_dir,
+    }
+}
+
+/// The commands that ask the relay that runs.
+fn talk(name: &str) -> u8 {
+    let rest: Vec<String> = std::env::args().skip(2).collect();
+    let word = |i: usize| rest.get(i).map(String::as_str).unwrap_or_default();
+    let (method, path, body) = match name {
+        "code" if word(0) == "new" => (
+            "POST",
+            "/code",
+            json!({"new": true, "name": word(1), "servers": word(2).parse::<u32>().ok()}),
+        ),
+        "code" => ("POST", "/code", json!({"id": word(0)})),
+        "codes" => ("GET", "/codes", json!({})),
+        "take-back" if !word(0).is_empty() => ("POST", "/take-back", json!({"id": word(0)})),
+        "take-back" => {
+            eprintln!("Which one? See: wittyrelay codes");
+            return 2;
+        }
+        _ => ("GET", "/status", json!({})),
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 1;
+    };
+    let said = match rt.block_on(control::ask(&data_dir(), method, path, &body)) {
+        Ok(said) => said,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    match name {
+        "code" => show_code(said["code"].as_str().unwrap_or_default()),
+        "take-back" => println!("Taken back. The servers that used it are cut off."),
+        "codes" => {
+            let list = said["codes"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No codes yet. Make one with: wittyrelay code");
+            }
+            for c in list {
+                println!(
+                    "{}  {} of {} servers  {}",
+                    c["id"].as_str().unwrap_or_default(),
+                    c["servers"],
+                    c["most"],
+                    c["name"].as_str().unwrap_or_default()
+                );
+            }
+        }
+        _ => {
+            let places: Vec<&str> = said["places"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str())
+                .collect();
+            println!(
+                "Running on port {} (UDP and TCP) at {}. Servers: {}. Connections passing through: {}.",
+                said["port"],
+                if places.is_empty() {
+                    "an address that isn't known yet".to_owned()
+                } else {
+                    places.join(" and ")
+                },
+                said["servers"],
+                said["circuits"]
+            );
+            if said["port"] != 443 {
+                println!(
+                    "Port 443 is taken here, so networks that only let the web through can't use this relay."
+                );
+            }
+        }
+    }
+    0
+}
+
+fn show_code(code: &str) {
+    if let Some(qr) = wittyrelay::code::qr_text(code) {
+        println!("{qr}");
+    }
+    println!("Your relay code:\n\n{code}\n");
+    println!(
+        "In WittyMediaServer: Settings, Away from home, Add a relay. Paste it there, or scan the picture."
+    );
+    println!("Whoever has this code can use your relay, so send it only to people you know.");
+}
+
+/// The signed list of public relays, for whoever keeps one.
+fn list(name: &str) -> u8 {
+    match list_or(name) {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn list_or(name: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    use wittyrelay_file::list::{List, public_half};
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let path = args.first().ok_or("Name the file the key is kept in.")?;
+    if name == "list-key" {
+        if std::path::Path::new(path).exists() {
+            return Err(format!(
+                "There is a file {path} already. It is left as it is."
+            ));
+        }
+        let mut key = [0u8; 32];
+        wittyrelay::util::fill_random(&mut key);
+        wittyrelay::settings::write_atomic(std::path::Path::new(path), b64.encode(key).as_bytes())
+            .map_err(|e| e.to_string())?;
+        return Ok(format!(
+            "The key is in {path}. Keep it off the internet, and a copy in a safe place.\n\
+             Its public half, for WittyMediaServer:\n\n{}",
+            b64.encode(public_half(&key))
+        ));
+    }
+    let key = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let key: [u8; 32] = b64
+        .decode(key.trim())
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or("That file holds no key.")?;
+    let relays = args.get(1).ok_or("Name the file with the relays.")?;
+    let relays = std::fs::read_to_string(relays).map_err(|e| format!("{relays}: {e}"))?;
+    let relays =
+        serde_json::from_str(&relays).map_err(|e| format!("The relays can't be read: {e}"))?;
+    let days = args
+        .get(2)
+        .map_or(Ok(60), |d| d.parse::<i64>())
+        .map_err(|_| "Days are a number.")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let list = List {
+        made: now,
+        until: now + days.clamp(1, 400) * 86_400,
+        relays,
+    };
+    list.sign(&key)
+        .map(|t| t.trim_end().to_owned())
+        .map_err(|e| e.to_string())
+}
+
+/// Opens the relay to everybody by asking three things, or shows how it is.
+fn public() -> u8 {
+    let rest: Vec<String> = std::env::args().skip(2).collect();
+    let word = |i: usize| rest.get(i).map(String::as_str).unwrap_or_default();
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 1;
+    };
+    let dir = data_dir();
+    let ask = |method: &str, path: &str, body: serde_json::Value| {
+        rt.block_on(control::ask(&dir, method, path, &body))
+    };
+    let done = |said: Result<serde_json::Value, String>, what: &str| match said {
+        Ok(_) => {
+            println!("{what}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    };
+    match word(0) {
+        "" => {}
+        "close" => {
+            return done(
+                ask("POST", "/public", json!({"closed": true})),
+                "It takes no new servers. Those it knows go on. Again: wittyrelay public open",
+            );
+        }
+        "open" => {
+            return done(
+                ask("POST", "/public", json!({"closed": false})),
+                "It takes new servers.",
+            );
+        }
+        "stop" => {
+            return done(
+                ask("POST", "/public", json!({"stopped": true})),
+                "Everything is cut off. Again: wittyrelay public start",
+            );
+        }
+        "start" => {
+            return done(
+                ask("POST", "/public", json!({"stopped": false})),
+                "It serves everybody again.",
+            );
+        }
+        "off" => {
+            return done(
+                ask("POST", "/public", json!({"on": false})),
+                "It is no longer a public relay. Relay codes still work.",
+            );
+        }
+        "say" => {
+            return done(
+                ask("POST", "/public", json!({"message": rest[1..].join(" ")})),
+                "Servers show it when they next ask, within a quarter of an hour.",
+            );
+        }
+        "block" | "unblock" if !word(1).is_empty() => {
+            let again = word(0) == "unblock";
+            return done(
+                ask("POST", "/block", json!({"who": word(1), "again": again})),
+                if again {
+                    "Served again."
+                } else {
+                    "Cut off, and kept out."
+                },
+            );
+        }
+        _ => {
+            eprintln!(
+                "Say one of: wittyrelay public [close|open|stop|start|off|say <words>|block <ID or address>|unblock <ID or address>]"
+            );
+            return 2;
+        }
+    }
+    let now = match ask("GET", "/public", json!({})) {
+        Ok(now) => now,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if now["set"]["on"] != true {
+        println!(
+            "\nThis makes the relay one for everybody: people reach their own servers through it, without a code from you.\n\
+             It holds itself to an amount a month, so it can't run up a bill by itself.\n"
+        );
+        let found = now["places"][0].as_str().unwrap_or_default();
+        let (Some(name), Some(contact), Some(address)) = (
+            question("The name people see: "),
+            question(
+                "Where they can write to you, also about misuse (an e-mail address or a page): ",
+            ),
+            question(&if found.is_empty() {
+                "This computer's public address or name: ".to_owned()
+            } else {
+                format!("This computer's public address or name [{found}]: ")
+            }),
+        ) else {
+            return 1;
+        };
+        let new = json!({"on": true, "name": name, "contact": contact, "address": address});
+        if let Err(e) = ask("POST", "/public", new) {
+            eprintln!("{e}");
+            return 1;
+        }
+        loop {
+            let Some(password) =
+                secret("A password for its page (10 letters or more; it isn't shown): ")
+            else {
+                return 1;
+            };
+            match ask("POST", "/admin-password", json!({"password": password})) {
+                Ok(_) => break,
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+    }
+    // A new address takes a moment to be looked up.
+    std::thread::sleep(Duration::from_secs(1));
+    let now = ask("GET", "/public", json!({})).unwrap_or(now);
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+    println!("\n{}: a relay for everybody.", text(&now["set"]["name"]));
+    println!(
+        "Servers now: {}. Passed on this month: {:.1} of {} GB.",
+        now["servers"],
+        now["so_far"]["bytes"].as_f64().unwrap_or(0.0) / 1e9,
+        now["set"]["totalGb"]
+    );
+    for alarm in now["alarms"].as_array().into_iter().flatten() {
+        println!("- {}", text(alarm));
+    }
+    println!(
+        "\nIts public code, for WittyMediaServer's page \"Away from home\":\n\n{}\n",
+        text(&now["code"])
+    );
+    let place = text(&now["places"][0]);
+    println!("Everybody can see how it is at http://{place}/");
+    println!(
+        "Your own page, with the amounts, costs and switches: on your own computer type\n\n    ssh -L 8081:127.0.0.1:8081 root@{place}\n\nand open http://localhost:8081/public in its browser.\n"
+    );
+    0
+}
+
+fn question(text: &str) -> Option<String> {
+    use std::io::Write;
+    print!("{text}");
+    std::io::stdout().flush().ok()?;
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line.trim().to_owned()),
+        _ => None,
+    }
+}
+
+/// A question whose answer isn't shown while it is typed.
+fn secret(text: &str) -> Option<String> {
+    let echo = |on: &str| {
+        let _ = std::process::Command::new("stty").arg(on).status();
+    };
+    let hide = cfg!(unix) && std::io::stdin().is_terminal();
+    if hide {
+        echo("-echo");
+    }
+    let said = question(text);
+    if hide {
+        echo("echo");
+        println!();
+    }
+    said
+}
+
 /// Docker's health check: GET /readyz on the health port of this machine.
 fn health_check() -> u8 {
     let addr = std::env::var("WITTYRELAY_HTTP")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| ":8080".into());
+        .unwrap_or_else(|| Config::default().http);
     let Some((mut host, port)) = config::split_host_port(&addr) else {
         return 1;
     };
@@ -201,7 +548,8 @@ fn run() -> u8 {
     rt.block_on(serve(cfg, log))
 }
 
-async fn serve(cfg: Config, log: Logger) -> u8 {
+async fn serve(mut cfg: Config, log: Logger) -> u8 {
+    cfg.for_everybody = true;
     let key = match load_key(&cfg.data_dir) {
         Ok(k) => k,
         Err(e) => {
@@ -212,12 +560,6 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
             return 1;
         }
     };
-    if let Some(new) = &cfg.new_key {
-        log.always(
-            "a new access key, to give your servers with the relay's address (kept in access.key in the data folder)",
-            &[("key", new)],
-        );
-    }
     let relay = match Relay::start(cfg.clone(), key, log.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -225,14 +567,33 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
             return 1;
         }
     };
-    for a in relay.addrs() {
-        log.info(
-            "relay address, for a server's Settings → Remote access → Advanced and other ways in → Private connections → Your own WittyRelay",
-            &[("address", &a)],
-        );
-    }
     let stop = Arc::new(Notify::new());
     let mut tasks = vec![];
+    {
+        let (core, stop, log) = (relay.core.clone(), stop.clone(), log.clone());
+        tasks.push(tokio::spawn(async move {
+            if let Err(e) = control::run(core, stop).await {
+                log.error(
+                    "the command line can't reach this relay",
+                    &[("err", &e.to_string())],
+                );
+            }
+        }));
+    }
+    // Started by hand, in a window: the code is what the person is waiting for.
+    if std::io::stdout().is_terminal() {
+        let core = relay.core.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if core.registry.codes.list().is_empty() {
+                let _ = core.registry.codes.make("", wittyrelay::codes::SERVERS);
+            }
+            match core.code(None) {
+                Ok((_, code)) => show_code(&code),
+                Err(e) => println!("{e}"),
+            }
+        });
+    }
     if !cfg.http.is_empty() {
         match httpd::bind(&cfg.http).await {
             Ok(l) => {
@@ -240,6 +601,18 @@ async fn serve(cfg: Config, log: Logger) -> u8 {
                 tasks.push(tokio::spawn(httpd::serve(l, h, 8 << 10, stop.clone())));
             }
             Err(e) => log.error("health and metrics stopped", &[("err", &e.to_string())]),
+        }
+    }
+    if !cfg.state.is_empty() {
+        match httpd::bind(&cfg.state).await {
+            Ok(l) => {
+                let h = wittyrelay::state::handler(relay.core.clone());
+                tasks.push(tokio::spawn(httpd::serve(l, h, 1 << 10, stop.clone())));
+            }
+            Err(e) => log.warn(
+                "the page everybody may see can't be served",
+                &[("err", &e.to_string())],
+            ),
         }
     }
     let mut admin_page: Option<Arc<admin::Server>> = None;

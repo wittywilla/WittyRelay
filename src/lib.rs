@@ -17,7 +17,13 @@
 #[cfg(feature = "web")]
 pub mod admin;
 pub mod circuit;
+pub mod code;
+pub mod codes;
 pub mod config;
+#[cfg(feature = "web")]
+pub mod control;
+pub mod desk;
+pub mod dialback;
 pub mod guard;
 pub mod health;
 #[cfg(feature = "web")]
@@ -27,11 +33,68 @@ pub mod httpd;
 pub mod logring;
 pub mod metrics;
 pub mod protocol;
+pub mod public;
+pub mod puzzle;
 pub mod registry;
 pub mod service;
 pub mod settings;
 pub mod snapshot;
+/// QUIC as relays, servers and devices all speak it.
+pub mod quic {
+    use libp2p::core::muxing::StreamMuxerBox;
+    use libp2p::core::transport::Boxed;
+    use libp2p::identity::Keypair;
+    use libp2p::{PeerId, Transport};
+    pub use wittyrelay_quic::*;
+
+    /// The transport, for a node with this key. Its ports are shared with [`crate::web`], where that is given.
+    pub fn transport(
+        key: &Keypair,
+        share: Option<crate::web::Share>,
+    ) -> Boxed<(PeerId, StreamMuxerBox)> {
+        let config = Config::new(key);
+        let config = match share {
+            Some(s) => config.share_port(s),
+            None => config,
+        };
+        tokio::Transport::new(config)
+            .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
+            .boxed()
+    }
+}
+
+/// Connections from browsers, on the same port as QUIC.
+pub mod web {
+    use futures::channel::mpsc;
+    use libp2p::core::muxing::StreamMuxerBox;
+    use libp2p::core::transport::Boxed;
+    use libp2p::identity::Keypair;
+    use libp2p::{PeerId, Transport as _};
+    pub use wittyrelay_web::*;
+
+    /// What a QUIC transport shares its ports through.
+    pub type Share = mpsc::UnboundedSender<wittyrelay_quic::shared::Shared>;
+
+    /// The transport, what QUIC is given to share its ports with it, and what opens this computer's router.
+    pub fn transport(
+        key: &Keypair,
+    ) -> Result<(Boxed<(PeerId, StreamMuxerBox)>, Share, Opener), String> {
+        let (share, shares) = mpsc::unbounded();
+        let web = Transport::new(key, shares)?;
+        let opener = web.opener();
+        let web = web
+            .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
+            .boxed();
+        Ok((web, share, opener))
+    }
+}
+/// Streams whose reader sets the pace, as browsers need them.
+pub use wittyrelay_flow as flow;
+#[cfg(feature = "web")]
+pub mod state;
+pub mod tls;
 pub mod util;
+pub mod whereami;
 
 /// Set at build time (WITTYRELAY_VERSION), else the package's version.
 pub const VERSION: &str = match option_env!("WITTYRELAY_VERSION") {

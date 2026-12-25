@@ -62,7 +62,29 @@ pub struct Limits {
     max_circuit_bytes: AtomicU64,
 }
 
+/// An invitation is shown in a moment, or waits for somebody's yes and comes again by itself. Whoever holds one must not
+/// be able to keep the server's own devices out with it.
+const INVITE_SECS: u64 = 120;
+const INVITE_BYTES: u64 = 256 << 10;
+/// What a relay for everybody passes on for a web page, each way: enough to meet the server.
+const PAGE_SECS: u64 = 60;
+const PAGE_BYTES: u64 = 32 << 10;
+const INVITE_CIRCUITS: usize = 3;
+
 impl Limits {
+    /// Seconds and bytes of one circuit.
+    pub(crate) fn of(&self, invite: bool) -> (Duration, u64) {
+        if invite {
+            let bytes = match self.bytes() {
+                0 => INVITE_BYTES,
+                most => most.min(INVITE_BYTES),
+            };
+            let time = self.duration().min(Duration::from_secs(INVITE_SECS));
+            return (time, bytes);
+        }
+        (self.duration(), self.bytes())
+    }
+
     pub fn new(
         max_reservations: usize,
         max_circuits: usize,
@@ -688,7 +710,7 @@ impl NetworkBehaviour for Behaviour {
                     }));
             }
             handler::Event::CircuitReqReceived {
-                inbound_circuit_req,
+                mut inbound_circuit_req,
                 endpoint,
             } => {
                 assert!(
@@ -697,6 +719,42 @@ impl NetworkBehaviour for Behaviour {
                      denies all inbound substreams."
                 );
 
+                let invite = self
+                    .config
+                    .acl
+                    .is_invite(&event_source, &inbound_circuit_req.dst());
+                let mut limit = self.config.limits.of(invite);
+                // A web page is introduced by a relay for everybody and gets nothing passed on, whatever it asks for.
+                let from_page = endpoint
+                    .get_remote_address()
+                    .iter()
+                    .any(|p| p == libp2p::multiaddr::Protocol::WebRTCDirect);
+                let dst = inbound_circuit_req.dst();
+                let only_met = from_page && self.config.acl.pages_only_introduced(&dst);
+                let from = endpoint.get_remote_address().iter().find_map(|p| match p {
+                    libp2p::multiaddr::Protocol::Ip4(ip) => Some(ip.into()),
+                    libp2p::multiaddr::Protocol::Ip6(ip) => Some(ip.into()),
+                    _ => None,
+                });
+                let too_often = only_met
+                    && self.config.acl.allow_connect(&event_source, &dst)
+                    && !self.config.acl.page_may_meet(from, &dst);
+                if only_met {
+                    limit.0 = limit.0.min(Duration::from_secs(PAGE_SECS));
+                    limit.1 = match limit.1 {
+                        0 => PAGE_BYTES,
+                        most => most.min(PAGE_BYTES),
+                    };
+                }
+                inbound_circuit_req.limit(limit);
+                // Invitations leave at least half of a server's circuits, and a quarter of the relay's, to devices.
+                let crowded = invite && {
+                    let limits = &self.config.limits;
+                    self.circuits.num_circuits_of_peer(event_source) >= INVITE_CIRCUITS
+                        || self.circuits.invites_to(inbound_circuit_req.dst())
+                            >= (limits.per_peer() / 2).max(1)
+                        || self.circuits.len() >= limits.circuits().div_ceil(4) * 3
+                };
                 let action = if !self
                     .config
                     .acl
@@ -711,8 +769,10 @@ impl NetworkBehaviour for Behaviour {
                             status: proto::Status::PermissionDenied,
                         }),
                     }
-                } else if self.circuits.num_circuits_of_peer(event_source)
-                    >= self.config.limits.per_peer()
+                } else if crowded
+                    || too_often
+                    || self.circuits.num_circuits_of_peer(event_source)
+                        >= self.config.limits.per_peer()
                     || self
                         .circuits
                         .num_circuits_of_peer(inbound_circuit_req.dst())
@@ -744,6 +804,7 @@ impl NetworkBehaviour for Behaviour {
                         src_connection_id: connection,
                         dst_peer_id: inbound_circuit_req.dst(),
                         dst_connection_id: *dst_conn,
+                        invite,
                     });
 
                     ToSwarm::NotifyHandler {
@@ -984,6 +1045,13 @@ impl CircuitsTracker {
         removed
     }
 
+    fn invites_to(&self, server: PeerId) -> usize {
+        self.circuits
+            .values()
+            .filter(|c| c.invite && c.dst_peer_id == server)
+            .count()
+    }
+
     fn num_circuits_of_peer(&self, peer: PeerId) -> usize {
         self.circuits
             .iter()
@@ -999,6 +1067,7 @@ struct Circuit {
     dst_peer_id: PeerId,
     dst_connection_id: ConnectionId,
     status: CircuitStatus,
+    invite: bool,
 }
 
 #[derive(Clone)]

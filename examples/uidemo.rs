@@ -61,8 +61,8 @@ async fn main() {
     cfg.note = "Run by Sam, for the family's servers.".into();
     cfg.keys = vec!["demo-access-key-never-shown-0001".into()];
     cfg.announce = vec![
-        "/dns4/relay.example.com/udp/4001/quic-v1".into(),
-        "/dns4/relay.example.com/tcp/4001".into(),
+        "/dns4/relay.example.com/udp/443/quic-v1".into(),
+        "/dns4/relay.example.com/tcp/443/tls".into(),
     ];
     cfg.data_dir = dir.clone();
     cfg.admin.listen = listen.clone();

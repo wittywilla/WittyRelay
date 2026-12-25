@@ -2,9 +2,9 @@
 name: ci
 on:
   push:
-    branches: [nightly, alpha]
+    branches: [testing, nightly, alpha]
   pull_request:
-    branches: [main, alpha, nightly]
+    branches: [main, testing, alpha, nightly]
   workflow_dispatch:
 
 permissions:
@@ -34,15 +34,61 @@ jobs:
       - name: Licence headers
         if: runner.os == 'Linux'
         run: |
-          missing=$(grep -L "SPDX-License-Identifier" $(git ls-files '*.rs' '*.js' '*.css' '*.sh' Dockerfile docker-compose.yml | grep -v '^src/circuit/') || true)
+          missing=$(grep -L "SPDX-License-Identifier" $(git ls-files '*.rs' '*.js' '*.css' '*.sh' Dockerfile docker-compose.yml | grep -v -e '^src/circuit/' -e '^quic/') || true)
           if [ -n "$missing" ]; then echo "No SPDX header: $missing"; exit 1; fi
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Idle memory of the release build
         if: runner.os == 'Linux'
         run: bash scripts/idle-memory.sh
+
+  browser:
+    name: the half for web pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal -c clippy -t wasm32-unknown-unknown && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: browser
+      - name: The tool that makes the JavaScript, at the version of the lock file
+        run: cargo install --locked wasm-bindgen-cli --version "$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' browser/Cargo.lock)"
+      - run: sh browser/build.sh "$PWD/page"
+      - name: Small enough
+        run: test "$(gzip -9c page/wittyrelay_browser_bg.wasm | wc -c)" -lt 1000000
+
+  install:
+    name: the installer, on a Linux with systemd
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: shellcheck install.sh testbed/run
+      - run: cargo build --release --locked
+      - name: Installs, shows the same code after an update, goes away again
+        run: |
+          key=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          sudo sh -s -- --file target/release/wittyrelay --key "$key" 203.0.113.5 < install.sh
+          systemctl is-active wittyrelay
+          sudo wittyrelay status | grep "port 443"
+          code=$(sudo wittyrelay code | grep "^wittyrelay:")
+          sudo sh -s -- --file target/release/wittyrelay < install.sh
+          test "$code" = "$(sudo wittyrelay code | grep "^wittyrelay:")"
+          sudo wittyrelay codes | grep "0 of 5"
+          sudo sh -s -- --remove < install.sh
+          ! systemctl is-active wittyrelay
+          test ! -e /usr/local/bin/wittyrelay && test ! -e /var/lib/wittyrelay
+      - if: failure()
+        run: sudo journalctl -u wittyrelay --no-pager | tail -50
 
   image:
     runs-on: ubuntu-latest
@@ -60,12 +106,13 @@ jobs:
       - name: Starts, answers its health check, and refuses a bad configuration
         run: |
           docker build -t wittyrelay:ci .
-          docker run -d --name relay -e WITTYRELAY_ACCESS=open -e WITTYRELAY_ALLOW_PRIVATE=1 -p 127.0.0.1:8080:8080 wittyrelay:ci
+          docker run -d --name relay -e WITTYRELAY_HTTP=:8080 -e WITTYRELAY_ADDRESS=203.0.113.5 -e WITTYRELAY_ALLOW_PRIVATE=1 -p 127.0.0.1:8080:8080 wittyrelay:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/readyz && break; sleep 1; done
           curl -fsS http://127.0.0.1:8080/info
           docker logs relay
           test "$(docker inspect -f '{{.Config.User}}' wittyrelay:ci)" = "65532:65532"
-          if docker run --rm -e WITTYRELAY_ACCESS=key wittyrelay:ci; then echo "a key relay with no keys started"; exit 1; fi
+          docker exec relay wittyrelay code | grep -q "^wittyrelay:"
+          if docker run --rm -e WITTYRELAY_KBPS=fast wittyrelay:ci; then echo "a bad setting was taken"; exit 1; fi
       - name: The admin page, read-only and non-root, from setup to a saved setting
         run: bash scripts/docker-admin-check.sh wittyrelay:ci
 

@@ -48,16 +48,17 @@ The password is kept as an **argon2id** hash (19 MiB, 2 passes, a random salt) i
 | Page | What |
 |---|---|
 | **Status** | Up or not, version, uptime; servers registered and places held; device connections open, in the last minute and since start; bandwidth now and its peak; a graph of the last ten minutes; refusals by reason ("limits hit"); registered servers by short ID, with how many devices each listed and when it renews; the health servers are told (OK, Busy, Full or Starting, and the load); every connection open, in and out and still saying who it is, against the relay's budget, with memory in use; and **Limits per network**: servers from one network, connections from one address, registrations a minute and the pace of new connections, each with the busiest network or address now and how many are at the limit. Those are counted from addresses held in memory, and only the numbers reach the page |
-| **Health** | Checks (listening, public address, access, whether settings can be saved, a restart waiting, recent warnings); the public addresses with Copy buttons; the ports and who they should be open to; the last 50 warnings and errors |
+| **Health** | Checks (listening, public address, whether only servers with a code get in, whether settings can be saved, a restart waiting, recent warnings); the public addresses with Copy buttons; the ports and who they should be open to; the last 50 warnings and errors |
 | **Settings** | Bandwidth caps, connection limits, per-address limits, the name and note servers are shown, the log level; the admin password |
-| **Connect a server** | The steps: ports to open, access keys, where to paste the address on a WittyMediaServer, how to check it worked; the relay's addresses; a `docker-compose.yml` to start from |
+| **Connect a server** | The relay code, as text and QR; the other codes with how many servers use each; making a new one and taking one back; the relay's addresses |
+| **Public relay** | Opens the relay to everybody and looks after it: who uses it, how much, what it costs, its switches, the blocked list. See [PUBLIC.md](PUBLIC.md) |
 
 ![Health](images/admin-health.png)
 
 ### What it never shows
 
 - **What the relay carries.** It can't read it anyway: it's encrypted between the app and the server.
-- **Access keys, the metrics token, the setup token, the password or its hash.** The page says where keys are set, never what they are.
+- **The metrics token, the setup token, the password or its hash.** Relay codes are shown on Connect a server only, to whoever is signed in.
 - **Who uses the relay.** No server names, peer IDs, devices or IP addresses: counts, and a short ID per registered server (`srv-3fa2c1`) made from a key that's new every time the relay starts, so it can't be matched to a server or followed from one run to the next.
 - **Log lines in full.** Recent warnings keep only the message and a reason or error; addresses and anything else a log line carries are dropped.
 
@@ -73,7 +74,7 @@ Settings are saved to the configuration file: the one named by `WITTYRELAY_CONFI
 - A value the relay wouldn't start with (a speed under 100 kbit/s, no servers) is refused with the reason, and nothing is saved.
 - If the file can't be written (mounted read-only), the page says so.
 
-Access, keys, addresses and ports aren't on the page: they're set in the environment or the file, where they're kept anyway.
+Addresses and ports aren't on the page: they're set in the environment or the file. Codes have a page of their own, Connect a server.
 
 ## Security
 
@@ -102,6 +103,8 @@ On the admin listener only (not on the health and metrics port). Every response 
 | `GET /status` | session | The Status page |
 | `GET /health` | session | The Health page |
 | `GET /connect` | session | The Connect a server page |
+| `POST /codes/new` | session, CSRF | `name`, `servers`. Makes a relay code; 303 to `/connect` |
+| `POST /codes/take-back` | session, CSRF | `id`. Takes a code back and cuts off its servers; 303 to `/connect` |
 | `GET /settings` | session | The Settings page |
 | `POST /settings` | session, CSRF | The settings' fields by their JSON names (`kbps`, `totalKbps`, `maxHeight`, `dataMiB`, `minutes`, `servers`, `circuits`, `devicesPerServer`, `perIP`, `registerPerMinute`, `name`, `note`, `logLevel`). 303 to `/settings?saved=1` (or `saved=now` when nothing waits for a restart); 422 a value the relay wouldn't run with; 409 the file can't be written |
 | `POST /password` | session, CSRF; rate-limited | `current`, `password`, `again`. 303 to `/settings?password=1`; 401 wrong current password; 422; 429 |

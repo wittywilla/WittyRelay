@@ -1,0 +1,33 @@
+# libp2p's QUIC transport (libp2p-quic 0.14.0, MIT), with a choice of how fast a connection sends: see README.md.
+[package]
+name = "wittyrelay-quic"
+description = "libp2p's QUIC transport, for lines that lose packets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+repository.workspace = true
+publish = false
+
+[features]
+default = ["tokio"]
+tokio = ["dep:tokio", "if-watch/tokio", "quinn/runtime-tokio"]
+
+[dependencies]
+futures = "0.3"
+futures-timer = "3"
+if-watch = "3.2"
+libp2p-core = "0.44"
+libp2p-identity = "0.3"
+libp2p-tls = "0.7"
+quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "futures-io"] }
+quinn-proto = { version = "0.11", default-features = false, features = ["bloom", "log", "ring"] }
+rand = "0.10"
+ring = "0.17"
+socket2 = "0.6"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"], optional = true }
+tracing = "0.1"
+
+[lints.clippy]
+type_complexity = "allow"

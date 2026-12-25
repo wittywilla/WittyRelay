@@ -176,7 +176,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
                 .own
                 .as_ref()
                 .map_or(Duration::ZERO, |b| b.take(n))
-                .max(this.shared.as_ref().map_or(Duration::ZERO, |b| b.take(n)));
+                .max(this.shared.as_ref().map_or(Duration::ZERO, |b| b.take(n)))
+                .max(this.server.wait_for(n));
             this.paid = Some(n);
             if !wait.is_zero() {
                 this.wait = Some(Delay::new(wait));

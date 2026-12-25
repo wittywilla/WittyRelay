@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
-members = ["."]
+members = [".", "code", "file", "quic", "web-transport", "flow"]
+exclude = ["browser", "testbed"]
 resolver = "3"
 
 [workspace.package]
@@ -48,11 +49,15 @@ required-features = ["web"]
 default = ["web"]
 # The health and metrics server and the admin page. A program that embeds the
 # relay alone builds with `default-features = false`.
-web = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:minijinja", "dep:argon2"]
+web = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:minijinja", "dep:argon2", "dep:wittyrelay-file"]
 
 [dependencies]
-libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "quic", "noise", "yamux", "identify", "ping", "macros", "ed25519"] }
+libp2p = { version = "0.57", default-features = false, features = ["tokio", "tcp", "tls", "noise", "yamux", "identify", "ping", "macros", "ed25519"] }
 libp2p-stream = "0.5.0-alpha"
+libp2p-autonat = { version = "0.16", default-features = false, features = ["v2"] }
+wittyrelay-quic = { path = "quic" }
+wittyrelay-web = { path = "web-transport" }
+wittyrelay-flow = { path = "flow" }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "signal", "sync", "io-util", "fs"] }
 futures = "0.3"
 futures-timer = "3"
@@ -69,9 +74,12 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"], 
 http-body-util = { version = "0.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-minijinja = { version = "3", default-features = false, features = ["builtins", "multi_template", "serde"], optional = true }
+minijinja = { version = "3", default-features = false, features = ["builtins", "macros", "multi_template", "serde"], optional = true }
 argon2 = { version = "0.6", optional = true }
 base64 = "0.23"
+wittyrelay-code = { path = "code" }
+wittyrelay-file = { path = "file", optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 sha2 = "0.11"
 hmac = "0.13"
 subtle = "2"

@@ -265,3 +265,35 @@ legend + * { clear: both; }
 @media (max-width: 380px) { .tiles { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
 @media (forced-colors: active) { .dot, .pill::before { forced-color-adjust: none; } }
+
+.qr { width: min(100%, 280px); padding: var(--sp-3); background: #fff; border-radius: var(--r-sm); margin: var(--sp-4) auto; }
+.qr svg { display: block; width: 100%; height: auto; }
+.code-shown code { overflow-wrap: anywhere; }
+.row-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; flex-wrap: wrap; }
+
+/* ---- a relay for everybody ---- */
+.narrow-page { width: 100%; max-width: 560px; margin-inline: auto; }
+.narrow-page > .btn { align-self: flex-start; }
+.medium { max-width: 640px; }
+.medium > .btn { align-self: flex-start; }
+.tiles.wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+@media (max-width: 640px) { .tiles.wide { grid-template-columns: 1fr 1fr; } }
+.tile meter { width: 100%; height: 10px; margin-top: var(--sp-1); }
+.switches { list-style: none; margin: 0; padding: 0; }
+.switches li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3) var(--sp-5); padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }
+.switches li:last-child { border-bottom: 0; }
+.btn.danger { border-color: var(--danger); color: var(--danger); background: transparent; }
+.btn.danger:hover { background: var(--danger-soft); }
+.days { display: block; width: 100%; height: 120px; background: var(--bg-3); border-radius: var(--r-md); }
+.days rect { fill: var(--accent-text); }
+.days-ends { display: flex; justify-content: space-between; }
+@media (max-width: 640px) { .switches li { flex-direction: column; align-items: stretch; } .switches .btn { width: 100%; } }
+@media (max-width: 640px) {
+  .stacks thead { display: none; }
+  .stacks tr { display: grid; padding: var(--sp-3) 0; border-bottom: 1px solid var(--border); }
+  .stacks tr:last-child { border-bottom: 0; }
+  .stacks td { padding: 2px 0; border: 0; text-align: left; }
+  .stacks td[data-th] { display: flex; justify-content: space-between; }
+  .stacks td[data-th]::before { content: attr(data-th); color: var(--fg-2); }
+  .stacks .row-actions { justify-content: flex-start; margin-top: var(--sp-2); }
+}

@@ -85,7 +85,7 @@ test('status shows counts and keeps itself current', async () => {
 
 test('health lists checks, addresses, ports and recent warnings', async () => {
   await page.goto('/health')
-  await expect(page.getByText('Access keys required')).toBeVisible()
+  await expect(page.getByText('Only for servers with a code')).toBeVisible()
   await expect(page.locator('.addrs code').first()).toContainText('/p2p/')
   await expect(page.getByRole('cell', { name: 'admin sign-in: wrong password' })).toBeVisible()
   await expect(page.locator('body')).not.toContainText('demo-access-key-never-shown')

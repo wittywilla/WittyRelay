@@ -1,0 +1,16 @@
+# A stream whose reader sets the pace, for connections that don't have that themselves (WebRTC data channels).
+[package]
+name = "wittyrelay-flow"
+description = "Flow control for one stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+futures = "0.3"

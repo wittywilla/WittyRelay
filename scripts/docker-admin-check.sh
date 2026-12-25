@@ -17,7 +17,7 @@ trap cleanup EXIT
 cleanup
 
 docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-  -e WITTYRELAY_ACCESS=open -e WITTYRELAY_ALLOW_PRIVATE=1 -e WITTYRELAY_ADMIN=:8081 \
+  -e WITTYRELAY_HTTP=:8080 -e WITTYRELAY_ACCESS=open -e WITTYRELAY_ALLOW_PRIVATE=1 -e WITTYRELAY_ADMIN=:8081 \
   -p "$http:8080" -p 127.0.0.1:18181:8081 -v "$vol:/data" "$img" >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://$http/readyz" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS "http://$http/readyz" >/dev/null

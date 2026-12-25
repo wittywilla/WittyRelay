@@ -1,0 +1,23 @@
+#!/bin/sh
+# Tries connections over simulated networks of every kind, with the real programs: testbed/run [words of a row]
+# Needs Linux with ip, nft, tc, conntrack and miniupnpd (and nobody's leave: it runs in namespaces of its own), and
+# WittyMediaServer beside this repository or in SERVER. CONNECT and RELAY name built programs instead.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+server=${SERVER:-$here/../../WittyMediaServer}
+target() { (cd "$1" && cargo metadata --no-deps --format-version 1) | sed 's/.*"target_directory":"\([^"]*\)".*/\1/'; }
+PATH=$PATH:/usr/sbin:/sbin
+for tool in ip nft tc conntrack miniupnpd unshare; do
+    command -v "$tool" >/dev/null || { echo "testbed: install $tool first" >&2; exit 1; }
+done
+(cd "$here" && cargo build --release --locked)
+[ -n "${RELAY:-}" ] || { (cd "$here/.." && cargo build --release --locked); RELAY=$(target "$here/..")/release/wittyrelay; }
+[ -n "${CONNECT:-}" ] || {
+    (cd "$server" && cargo build --release --locked -p wittymediaserver-connect)
+    CONNECT=$(target "$server")/release/wittymediaserver-connect
+}
+work=$(mktemp -d "${TMPDIR:-/tmp}/wittyrelay-testbed.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+# A user, network, mount and process namespace: everything the testbed starts ends with it.
+unshare --user --map-root-user --net --mount --pid --fork --mount-proc --kill-child \
+    "$(target "$here")/release/wittyrelay-testbed" connect="$CONNECT" relay="$RELAY" work="$work" "$@"

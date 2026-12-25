@@ -29,6 +29,7 @@ pub struct Fake {
     pub refused: BTreeMap<String, i64>,
     pub now: Clock,
     blocked: Mutex<Vec<String>>,
+    public: Mutex<crate::public::Now>,
 }
 
 impl Fake {
@@ -59,11 +60,85 @@ impl Fake {
             .collect(),
             now,
             blocked: Mutex::new(vec![]),
+            public: Mutex::new(public()),
         }
     }
 }
 
+/// A public relay in the middle of a month, still to be opened.
+fn public() -> crate::public::Now {
+    use crate::public::{GB, Now, Row, SoFar};
+    let ids = [
+        "2mQ9vB4nT8kLp",
+        "7rX2mQ9vB4nTd",
+        "aX4kP2sWq9ZcR",
+        "Vn3tYh8LmE5uJ",
+        "bK7gFw1NsD6oC",
+    ];
+    let used = [11 * GB, 7 * GB, 3 * GB, GB / 3, 0];
+    Now {
+        so_far: SoFar {
+            month: "2026-12".into(),
+            bytes: 412 * GB,
+            forecast: 760 * GB,
+            cost: 0.0,
+            forecast_cost: 0.0,
+            servers: 138,
+            slowed: 1,
+            days: (0..17).map(|d| (12 + (d * 7) % 23 + d) * GB).collect(),
+            left: 14,
+            ..SoFar::default()
+        },
+        rows: ids
+            .iter()
+            .zip(used)
+            .enumerate()
+            .map(|(i, (id, bytes))| Row {
+                id: format!("12D3KooWRe1ayFakeDataForScreenshotsOnly{id}"),
+                bytes,
+                circuits: [2, 1, 0, 3, 0][i],
+                slow: bytes > 10 * GB,
+                by_code: i == 3,
+            })
+            .collect(),
+        servers: 5,
+        places: vec!["relay.example.com".into()],
+        alarms: vec!["People can't read its rules or what happens with their data yet. Give the addresses of both pages below.".into()],
+        ..Now::default()
+    }
+}
+
 impl Source for Fake {
+    fn public(&self) -> Option<crate::public::Now> {
+        Some(self.public.lock().unwrap().clone())
+    }
+
+    fn set_public(&self, set: crate::public::Public) -> Result<Config, String> {
+        set.check()?;
+        let mut now = self.public.lock().unwrap();
+        now.so_far.cost = set.cost(now.so_far.bytes);
+        now.so_far.forecast_cost = set.cost(now.so_far.forecast);
+        if !set.rules.is_empty() && !set.privacy.is_empty() {
+            now.alarms.clear();
+        }
+        now.set = set;
+        now.code = self.code("")?;
+        Ok(Config {
+            state: ":80".into(),
+            ..Config::default()
+        })
+    }
+
+    fn block_named(&self, who: &str, block: bool, _net: bool) -> Result<(), String> {
+        let mut now = self.public.lock().unwrap();
+        now.rows.retain(|r| r.id != who);
+        now.blocked.retain(|b| b != who);
+        if block {
+            now.blocked.push(who.to_owned());
+        }
+        Ok(())
+    }
+
     fn block(&self, id: &str, block: bool) -> Result<(), String> {
         let mut b = self.blocked.lock().unwrap();
         if block {
@@ -79,6 +154,27 @@ impl Source for Fake {
             }
         }
         Ok(())
+    }
+
+    fn codes(&self) -> Vec<crate::codes::Listed> {
+        vec![crate::codes::Listed {
+            id: "bcdf".into(),
+            name: "Grandma".into(),
+            made: 0,
+            most: 5,
+            servers: 2,
+        }]
+    }
+
+    fn code(&self, _id: &str) -> Result<String, String> {
+        let place = crate::code::Place::read("relay.example.com").ok_or("no place")?;
+        let code = crate::code::RelayCode {
+            relay: [7; 32],
+            key: [1; 16],
+            port: 443,
+            places: vec![place],
+        };
+        Ok(code.text())
     }
 
     /// Moves the numbers on as time passes: about 18 Mbit/s, rising and
@@ -130,10 +226,10 @@ impl Source for Fake {
             ready: true,
             started: self.start,
             addrs: vec![
-                format!("/dns4/relay.example.com/udp/4001/quic-v1/p2p/{id}"),
-                format!("/dns4/relay.example.com/tcp/4001/p2p/{id}"),
+                format!("/dns4/relay.example.com/udp/443/quic-v1/p2p/{id}"),
+                format!("/dns4/relay.example.com/tcp/443/tls/p2p/{id}"),
             ],
-            port: 4001,
+            port: 443,
             offer: self.offer.clone(),
             servers: 5,
             reservations: 5,

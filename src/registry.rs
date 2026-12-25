@@ -14,9 +14,11 @@ use libp2p::{Multiaddr, PeerId};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::codes::{Codes, Verdict};
 use crate::config::Config;
 use crate::metrics::Metrics;
 use crate::protocol::{RegisterRequest, RegisterResponse};
+use crate::public::{No, PublicDesk};
 use crate::util::{Clock, dur_between, system_clock};
 
 /// One server that may hold a place, and the devices it said may reach it.
@@ -24,7 +26,11 @@ pub struct Registration {
     pub name: String,
     pub ip: IpAddr,
     pub devices: HashSet<PeerId>,
+    /// The keys of its open invitations.
+    pub invites: HashSet<PeerId>,
     pub until: SystemTime,
+    /// It came with a code or key, so a public relay's amounts aren't for it.
+    pub by_code: bool,
 }
 
 /// The limits a registry works to; `Registry::apply` changes them while it runs.
@@ -59,16 +65,31 @@ impl RegistryLimits {
 pub trait Acl: Send + Sync {
     fn allow_reserve(&self, peer: &PeerId, addr: Option<&Multiaddr>) -> bool;
     fn allow_connect(&self, src: &PeerId, dest: &PeerId) -> bool;
+    /// `src` is there only to show an invitation, or the relay only introduces: it gets the tight limits.
+    fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool;
+    /// Web pages only meet this server here: the relay is for everybody, and its owner gave the server no code.
+    fn pages_only_introduced(&self, dest: &PeerId) -> bool;
+    /// Counts one such meeting, by where the page is and by server: whoever asks again and again hears no.
+    fn page_may_meet(&self, from: Option<IpAddr>, dest: &PeerId) -> bool;
 }
 
 pub struct Registry {
     pub servers: Mutex<HashMap<PeerId, Registration>>,
     lim: RwLock<RegistryLimits>,
     tries: Window,
+    /// Meetings of web pages with servers.
+    meetings: Window,
+    met: Window,
     blocked: Mutex<HashSet<PeerId>>,
+    blocked_nets: Mutex<HashSet<IpAddr>>,
+    /// Servers that were cut off and are still connected.
+    parted: Mutex<Vec<PeerId>>,
+    parting: tokio::sync::Notify,
     now: Clock,
     m: Arc<Metrics>,
     allow_private: bool,
+    pub codes: Codes,
+    pub public: PublicDesk,
 }
 
 impl Registry {
@@ -81,15 +102,22 @@ impl Registry {
             servers: Mutex::new(HashMap::new()),
             lim: RwLock::new(RegistryLimits::of(cfg)),
             blocked: Mutex::new(HashSet::new()),
+            blocked_nets: Mutex::new(HashSet::new()),
+            parted: Mutex::new(Vec::new()),
+            parting: tokio::sync::Notify::new(),
             tries: Window::new(
                 cfg.limits.register_per_minute as usize,
                 Duration::from_secs(60),
                 4096,
                 now.clone(),
             ),
+            meetings: Window::new(20, Duration::from_secs(3600), 1 << 16, now.clone()),
+            met: Window::new(120, Duration::from_secs(3600), 1 << 16, now.clone()),
             now,
             m,
             allow_private: cfg.allow_private,
+            codes: Codes::none(),
+            public: PublicDesk::none(),
         }
     }
 
@@ -137,7 +165,9 @@ impl Registry {
         if let Err(after) = self.tries.allow_or(&format!("ip:{}", net_of(ip))) {
             return busy(after);
         }
-        if self.blocked.lock().unwrap().contains(&server) {
+        if self.blocked.lock().unwrap().contains(&server)
+            || self.blocked_nets.lock().unwrap().contains(&net_of(ip))
+        {
             return refuse(
                 "blocked",
                 "This relay's operator has stopped serving this server.",
@@ -146,32 +176,58 @@ impl Registry {
         if req.v != 1 {
             return refuse("bad", "This relay speaks version 1 of the registration.");
         }
-        if !self.key_ok(&lim, &req.key) {
-            if req.key.is_empty() {
-                return refuse(
-                    "key",
-                    "This relay needs an access key from whoever runs it.",
-                );
+        let mut by_code = true;
+        if req.key.is_empty() && self.public.on() {
+            by_code = false;
+            let here = self.servers.lock().unwrap().contains_key(&server);
+            match self.public.lets_in(&server, here, &req.proof, (self.now)()) {
+                Ok(()) => {}
+                Err(No::Stopped) => {
+                    return refuse("stopped", "This public relay is switched off for now.");
+                }
+                Err(No::Closed) => {
+                    return refuse("closed", "This public relay takes no new servers for now.");
+                }
+                Err(No::Puzzle(puzzle)) => {
+                    let mut res = refuse("puzzle", "Solve the puzzle and ask again.");
+                    res.puzzle = Some(puzzle);
+                    return res;
+                }
             }
-            return refuse("key", "That access key isn't one this relay knows.");
+        } else if !self.key_ok(&lim, &req.key) {
+            match self.codes.admits(&req.key, &server) {
+                Verdict::In => {}
+                Verdict::Full => {
+                    return refuse(
+                        "full",
+                        "This relay code has let in as many servers as it may. Ask for a code of your own.",
+                    );
+                }
+                Verdict::Unknown => {
+                    return refuse(
+                        "key",
+                        "This relay code was taken back. Ask whoever runs the relay for a new one.",
+                    );
+                }
+            }
         }
         if let Err(after) = self.tries.allow_or(&format!("id:{server}")) {
             return busy(after);
         }
-        if req.devices.len() > lim.devices_per_server {
+        if req.devices.len() + req.invites.len() > lim.devices_per_server {
             return refuse("bad", "Too many devices listed for this relay.");
         }
-        let mut devices = HashSet::new();
-        for d in &req.devices {
-            let Ok(id) = d.parse::<PeerId>() else {
-                continue;
-            };
-            if !has_ed25519_key(&id) {
-                continue;
-            }
-            devices.insert(id);
-        }
-        let name = clean_name(&req.name, 60);
+        let ids = |list: &[String]| -> HashSet<PeerId> {
+            let read = list.iter().filter_map(|d| d.parse::<PeerId>().ok());
+            read.filter(has_ed25519_key).collect()
+        };
+        let (devices, invites) = (ids(&req.devices), ids(&req.invites));
+        // A relay for everybody has no business knowing what somebody calls their server.
+        let name = if by_code {
+            clean_name(&req.name, 60)
+        } else {
+            String::new()
+        };
 
         let mut servers = self.servers.lock().unwrap();
         let now = (self.now)();
@@ -191,15 +247,24 @@ impl Registry {
                 );
             }
         }
+        if let Some(u) = self.m.usage.get(&server) {
+            u.blocked.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         servers.insert(
             server,
             Registration {
                 name,
                 ip,
                 devices,
+                invites,
                 until: now + lim.ttl,
+                by_code,
             },
         );
+        let standing = (!by_code).then(|| {
+            self.public.came(&server, now);
+            self.public.standing(&server, ip, lim.per_ip as i64, now)
+        });
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
@@ -209,11 +274,14 @@ impl Registry {
         RegisterResponse {
             ok: true,
             ttl_sec: lim.ttl.as_secs() as i64,
+            standing,
             ..Default::default()
         }
     }
 
     fn expire_locked(&self, servers: &mut HashMap<PeerId, Registration>, now: SystemTime) {
+        let per_ip = self.lim.read().unwrap().per_ip as i64;
+        self.public.count(&self.m, servers, per_ip, now);
         servers.retain(|_, s| now <= s.until);
         self.m
             .servers
@@ -240,6 +308,7 @@ impl Registry {
         let new = self.blocked.lock().unwrap().insert(server);
         let mut servers = self.servers.lock().unwrap();
         servers.remove(&server);
+        self.part(&[server]);
         self.m
             .servers
             .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
@@ -263,9 +332,87 @@ impl Registry {
         self.blocked.lock().unwrap().iter().copied().collect()
     }
 
+    /// Refuses every server at this address (an IPv6 home counts as one).
+    pub fn block_net(&self, ip: IpAddr) {
+        let net = net_of(ip);
+        self.blocked_nets.lock().unwrap().insert(net);
+        let there: Vec<PeerId> = {
+            let servers = self.servers.lock().unwrap();
+            let at = servers.iter().filter(|(_, s)| net_of(s.ip) == net);
+            at.map(|(id, _)| *id).collect()
+        };
+        self.cut_off(&there);
+    }
+
+    pub fn unblock_net(&self, ip: &IpAddr) -> bool {
+        self.blocked_nets.lock().unwrap().remove(ip)
+    }
+
+    pub fn blocked_nets(&self) -> Vec<IpAddr> {
+        self.blocked_nets.lock().unwrap().iter().copied().collect()
+    }
+
+    /// Cuts off everybody who came without a code.
+    pub fn stop_public(&self) {
+        let there: Vec<PeerId> = {
+            let servers = self.servers.lock().unwrap();
+            let open = servers.iter().filter(|(_, s)| !s.by_code);
+            open.map(|(id, _)| *id).collect()
+        };
+        self.cut_off(&there);
+    }
+
     /// Takes the blocked set as it was kept (at start).
     pub fn set_blocked(&self, list: impl IntoIterator<Item = PeerId>) {
         *self.blocked.lock().unwrap() = list.into_iter().collect();
+    }
+
+    /// Takes a code back: the servers it let in are dropped now, and what they have open ends. `false` when there is
+    /// no such code.
+    pub fn take_back(&self, id: &str) -> Result<bool, String> {
+        let Some(gone) = self.codes.take_back(id)? else {
+            return Ok(false);
+        };
+        self.cut_off(&gone);
+        Ok(true)
+    }
+
+    /// Takes these codes and no others from now on. Servers whose code is gone are dropped as [`Self::take_back`]
+    /// drops them.
+    pub fn give_codes(&self, given: Vec<crate::codes::Given>) {
+        self.cut_off(&self.codes.give(given));
+    }
+
+    fn part(&self, gone: &[PeerId]) {
+        self.parted.lock().unwrap().extend_from_slice(gone);
+        self.parting.notify_one();
+    }
+
+    /// Waits until servers are cut off, and says which: closing the connection tells them at once.
+    pub async fn parted(&self) -> Vec<PeerId> {
+        loop {
+            let gone = std::mem::take(&mut *self.parted.lock().unwrap());
+            if !gone.is_empty() {
+                return gone;
+            }
+            self.parting.notified().await;
+        }
+    }
+
+    fn cut_off(&self, gone: &[PeerId]) {
+        self.part(gone);
+        let mut servers = self.servers.lock().unwrap();
+        for server in gone {
+            servers.remove(server);
+            self.m
+                .usage
+                .of(server)
+                .blocked
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.m
+            .servers
+            .store(servers.len() as i64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// How many servers are registered now.
@@ -303,7 +450,7 @@ impl Acl for Registry {
         let servers = self.servers.lock().unwrap();
         if let Some(s) = servers.get(dest)
             && (self.now)() < s.until
-            && s.devices.contains(src)
+            && (s.devices.contains(src) || s.invites.contains(src))
         {
             return true;
         }
@@ -312,6 +459,29 @@ impl Acl for Registry {
             self.m.usage.of(dest).refused("connect", (self.now)());
         }
         false
+    }
+
+    fn is_invite(&self, src: &PeerId, dest: &PeerId) -> bool {
+        let servers = self.servers.lock().unwrap();
+        servers.get(dest).is_some_and(|s| {
+            (s.invites.contains(src) && !s.devices.contains(src))
+                || (!s.by_code && self.public.introduces_only())
+        })
+    }
+
+    fn page_may_meet(&self, from: Option<IpAddr>, dest: &PeerId) -> bool {
+        from.is_some_and(|ip| self.meetings.allow(&net_of(ip).to_string()))
+            && self.met.allow(&dest.to_string())
+    }
+
+    fn pages_only_introduced(&self, dest: &PeerId) -> bool {
+        self.public.get().on
+            && self
+                .servers
+                .lock()
+                .unwrap()
+                .get(dest)
+                .is_none_or(|s| !s.by_code)
     }
 }
 
@@ -542,6 +712,7 @@ mod tests {
             key: key.into(),
             name: String::new(),
             devices,
+            ..RegisterRequest::default()
         }
     }
 
@@ -700,7 +871,7 @@ mod tests {
                 cfg.limits.register_per_minute = 1 << 30;
                 cfg.limits.devices_per_server = 4;
                 let reg = Registry::new(&cfg, Arc::new(Metrics::new()));
-                let r = RegisterRequest { v, key: key.clone(), name, devices: devices.clone() };
+                let r = RegisterRequest { v, key: key.clone(), name, devices: devices.clone(), ..RegisterRequest::default() };
                 let res = reg.register(id(2), ip("203.0.113.5"), &r);
                 prop_assert_eq!(res.ok, v == 1 && key == TEST_KEY && devices.len() <= 4);
                 if !res.ok {

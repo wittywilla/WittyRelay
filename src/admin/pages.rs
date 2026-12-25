@@ -20,7 +20,7 @@ use super::*;
 
 /// What every template gets.
 #[derive(Serialize)]
-struct Page {
+pub(super) struct Page {
     title: String,
     nav: String,
     csrf: String,
@@ -29,13 +29,13 @@ struct Page {
     up: bool,
     ver: String,
     flash: String,
-    error: String,
+    pub(super) error: String,
     secure: bool,
-    data: minijinja::Value,
+    pub(super) data: minijinja::Value,
 }
 
 impl Page {
-    fn new(title: &str, nav: &str) -> Page {
+    pub(super) fn new(title: &str, nav: &str) -> Page {
         Page {
             title: title.into(),
             nav: nav.into(),
@@ -127,7 +127,7 @@ pub struct StatusView {
 fn refusal_label(k: &str) -> Option<&'static str> {
     Some(match k {
         "busy" => "Too many registrations from one address in a minute",
-        "key" => "Registration without a right access key",
+        "key" => "Server without a code of this relay",
         "full" => "Registration refused: relay full, or too many servers from one address",
         "bad" => "Registration the relay couldn't read",
         "reserve" => "Place asked for by a server that isn't registered",
@@ -180,12 +180,27 @@ struct HealthView {
 #[derive(Serialize)]
 struct ConnectView {
     welcome: bool,
-    id: String,
     addrs: Vec<String>,
-    access: String,
+    open: bool,
     ports: Vec<PortRow>,
-    compose: &'static str,
+    codes: Vec<CodeRow>,
+    /// The code being shown: its name, its text and its picture.
+    shown: Option<ShownCode>,
+    taken: bool,
+}
+
+#[derive(Serialize)]
+struct CodeRow {
+    id: String,
     name: String,
+    servers: String,
+}
+
+#[derive(Serialize)]
+struct ShownCode {
+    name: String,
+    text: String,
+    qr: String,
 }
 
 #[derive(Serialize, Default, Clone)]
@@ -226,28 +241,6 @@ struct SettingsView {
 
 const INSECURE_MESSAGE: &str = "Signing in works only over HTTPS or from this machine (localhost). Open it through an SSH tunnel or a reverse proxy with HTTPS; README, \"Admin page\".";
 
-const COMPOSE_SNIPPET: &str = r#"services:
-  wittyrelay:
-    image: ghcr.io/wittywilla/wittyrelay:latest
-    restart: unless-stopped
-    ports:
-      - "4001:4001/udp"
-      - "4001:4001/tcp"
-      - "127.0.0.1:8080:8080"   # health and metrics: this machine only
-      - "127.0.0.1:8081:8081"   # this admin page: this machine only
-    volumes:
-      - wittyrelay-data:/data
-    environment:
-      WITTYRELAY_ANNOUNCE: "/dns4/relay.example.com/udp/4001/quic-v1,/dns4/relay.example.com/tcp/4001"
-      WITTYRELAY_ACCESS: "key"
-      WITTYRELAY_KEYS: "make-one-with-wittyrelay-key"
-      WITTYRELAY_ADMIN: ":8081"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-volumes:
-  wittyrelay-data:"#;
-
 fn too_many(wait: Duration) -> String {
     let m = (wait.as_secs() / 60) as i64 + 1;
     format!(
@@ -279,7 +272,7 @@ impl Server {
         f()
     }
 
-    fn render(
+    pub(super) fn render(
         &self,
         req: &Req,
         name: &str,
@@ -613,7 +606,7 @@ impl Server {
 
     fn ports(&self) -> Vec<PortRow> {
         let c = self.cfg();
-        let p = c.port.to_string();
+        let p = self.src.snapshot().port.to_string();
         let mut out = vec![
             PortRow {
                 port: p.clone(),
@@ -660,7 +653,7 @@ impl Server {
             checks.push(ck(
                 "ok",
                 "Listening",
-                &format!("On port {}, UDP (QUIC) and TCP.", cfg.port),
+                &format!("On port {}, UDP (QUIC) and TCP.", snap.port),
             ));
         } else {
             checks.push(ck(
@@ -669,16 +662,25 @@ impl Server {
                 "The relay hasn't opened its port. The log says why.",
             ));
         }
-        if !cfg.announce.is_empty() {
+        if !snap.addrs.is_empty()
+            && snap.addrs.iter().any(|a| is_reachable(a))
+            && cfg.announce.is_empty()
+        {
+            checks.push(ck(
+                "ok",
+                "Public address found",
+                "Servers are told the addresses below. If they are wrong, set WITTYRELAY_ADDRESS.",
+            ));
+        } else if !cfg.announce.is_empty() {
             checks.push(ck(
                 "ok",
                 "Public address set",
                 "Servers are told the addresses below.",
             ));
         } else if cfg.allow_private {
-            checks.push(ck("info", "No public address set", "Fine for a relay on a home or office network. For the internet, set WITTYRELAY_ANNOUNCE."));
+            checks.push(ck("info", "No public address set", "Fine for a relay on a home or office network. For the internet, set WITTYRELAY_ADDRESS."));
         } else {
-            checks.push(ck("warn", "No public address set", "Set WITTYRELAY_ANNOUNCE to your domain or public IP. Without it servers are told what this machine sees, which in Docker or behind a router is a private address."));
+            checks.push(ck("warn", "No public address set", "Set WITTYRELAY_ADDRESS to your public IP or name. Without it servers are told what this machine sees, which in Docker or behind a router is a private address."));
         }
         let (word, note) = health_words(&snap.health.state);
         match snap.health.state.as_str() {
@@ -700,12 +702,12 @@ impl Server {
         if cfg.access == "open" {
             checks.push(ck("info", "Open to any server", "Any server may register. Each is still limited, and only reaches devices it lists."));
         } else {
-            let n = cfg.keys.len();
+            let n = self.src.codes().len();
             checks.push(ck(
                 "ok",
-                "Access keys required",
+                "Only for servers with a code",
                 &format!(
-                    "{n} access key{} set. Only servers given one can register.",
+                    "{n} relay code{} given out. Nobody else can use this relay.",
                     plural(n as i64)
                 ),
             ));
@@ -745,7 +747,7 @@ impl Server {
             Ok(true) => checks.push(ck(
                 "warn",
                 "Restart to apply saved settings",
-                "docker compose restart wittyrelay",
+                "systemctl restart wittyrelay, or docker compose restart wittyrelay.",
             )),
             Ok(false) => {}
         }
@@ -795,20 +797,70 @@ impl Server {
     // ---- connect a server ----
 
     pub(super) fn connect_page(&self, req: &Req, c: &Signed) -> Resp {
-        let snap = self.src.snapshot();
-        let cfg = self.cfg();
-        let v = ConnectView {
-            welcome: form_has(&parse_form(req.query.as_bytes()), "welcome"),
-            id: snap.id.clone(),
-            addrs: snap.addrs.clone(),
-            access: cfg.access.clone(),
-            ports: self.ports(),
-            compose: COMPOSE_SNIPPET,
-            name: cfg.name.clone(),
-        };
+        self.connect_view(req, c, 200, "")
+    }
+
+    fn connect_view(&self, req: &Req, c: &Signed, status: u16, error: &str) -> Resp {
+        let q = parse_form(req.query.as_bytes());
         let mut p = Page::new("Connect a server", "connect");
+        p.error = error.into();
+        let codes = self.src.codes();
+        let mut shown = None;
+        if let Some(code) = codes.iter().find(|k| k.id == form_get(&q, "show")) {
+            match self.src.code(&code.id) {
+                Ok(text) => {
+                    shown = Some(ShownCode {
+                        name: code.name.clone(),
+                        qr: crate::code::qr_svg(&text).unwrap_or_default(),
+                        text,
+                    })
+                }
+                Err(e) => p.error = e,
+            }
+        }
+        let v = ConnectView {
+            welcome: form_has(&q, "welcome"),
+            addrs: self.src.snapshot().addrs,
+            open: self.cfg().access == "open",
+            ports: self.ports(),
+            codes: codes
+                .iter()
+                .map(|k| CodeRow {
+                    id: k.id.clone(),
+                    name: k.name.clone(),
+                    servers: format!("{} of {}", k.servers, k.most),
+                })
+                .collect(),
+            shown,
+            taken: form_has(&q, "taken"),
+        };
         p.data = minijinja::Value::from(minijinja::value::Serde(&v));
-        self.render(req, "connect", 200, p, Some(&c.sess))
+        self.render(req, "connect", status, p, Some(&c.sess))
+    }
+
+    /// Makes a code and shows it.
+    pub(super) fn code_new(&self, req: &Req, c: &Signed) -> Resp {
+        let Ok(servers) = form_get(&c.form, "servers").trim().parse::<u32>() else {
+            return self.connect_view(req, c, 422, "How many servers? A number from 1 to 1000.");
+        };
+        match self.src.make_code(form_get(&c.form, "name"), servers) {
+            Ok(id) => {
+                self.log().info("admin made a relay code", &[("code", &id)]);
+                Resp::redirect(303, &format!("/connect?show={id}"))
+            }
+            Err(e) => self.connect_view(req, c, 422, &e),
+        }
+    }
+
+    /// Takes a code back.
+    pub(super) fn code_take_back(&self, req: &Req, c: &Signed) -> Resp {
+        let id = form_get(&c.form, "id").trim().to_string();
+        if let Err(e) = self.src.take_back(&id) {
+            return self.connect_view(req, c, 422, &e);
+        }
+        self.log()
+            .info("admin took a relay code back", &[("code", &id)]);
+        Resp::redirect(303, "/connect?taken=1")
     }
 
     // ---- settings ----
@@ -1186,6 +1238,17 @@ fn loopback_listen(hostport: &str) -> bool {
     h == "localhost"
         || h.parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether an address the relay hands out can be reached from the internet: a name, or a public IP.
+fn is_reachable(addr: &str) -> bool {
+    let Ok(addr) = addr.parse::<libp2p::Multiaddr>() else {
+        return false;
+    };
+    match crate::registry::ip_of(&addr) {
+        Some(ip) => crate::registry::is_public(ip),
+        None => addr.to_string().starts_with("/dns"),
+    }
 }
 
 fn writable(dir: &Path) -> bool {
