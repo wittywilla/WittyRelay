@@ -15,7 +15,7 @@ You need a computer that the internet can reach: the smallest rented one will do
    It asks nothing, starts with the computer, and shows a **relay code** as text and as a QR code.
 2. In WittyMediaServer: Settings, Away from home, **Add a relay**. Paste the code or scan it. The server tries the relay and says whether it works.
 
-If your provider has a firewall of its own, let TCP and UDP 443 in there. The same line again updates the relay and keeps its codes; `| sudo sh -s -- --remove` takes everything away.
+If your provider has a firewall of its own, let TCP and UDP 443 in there. The same line again updates the relay and keeps its codes; `| sudo sh -s -- --remove` takes it away, except for the opening in this computer's firewall. Which computer to choose, and what to do when it doesn't work: [docs/HOSTING.md](docs/HOSTING.md).
 
 ### Codes
 

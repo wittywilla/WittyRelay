@@ -11,7 +11,7 @@
 #   --key KEY            the key of the first code, as WittyMediaServer puts it in the line it makes
 #   --public             a relay for everybody: it asks three things (docs/PUBLIC.md)
 #   --file wittyrelay    a program already on this computer, instead of downloading one
-#   --remove             takes everything away again, its codes too
+#   --remove             takes it away again, its codes too (the firewall opening stays)
 #
 # The whole of it is a function called on the last line, so that a download cut short does nothing.
 set -eu
@@ -293,6 +293,7 @@ take_away() {
   rm -rf "$data"
   [ $os = macos ] || userdel wittyrelay 2>/dev/null || deluser wittyrelay 2>/dev/null || true
   echo "Gone. Take the relay out of WittyMediaServer too: Settings, Away from home."
+  [ $os = macos ] || echo "The opening for port 443 in this computer's firewall was left, in case something else uses it."
 }
 
 main "$@"
