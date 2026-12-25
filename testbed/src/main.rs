@@ -76,6 +76,8 @@ enum Then {
     PortOpened,
     /// The home's router is only there some time after the server, as after a power cut.
     RouterLater,
+    /// The provider slows the straight way down, and only that.
+    StraightSlows,
 }
 
 struct Row {
@@ -264,6 +266,12 @@ const ROWS: &[Row] = &[
         Net::Home,
         Net::Home,
         Then::PortOpened,
+    ),
+    row(
+        "the straight way becomes slow",
+        Net::Home,
+        Net::Home,
+        Then::StraightSlows,
     ),
     row("device sleeps 12 s", Net::Home, Net::Home, Then::Sleeps(12)),
 ];
@@ -986,6 +994,29 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let mut steps: Vec<(&str, Instant)> = Vec::new();
     match row.then {
         Then::Nothing | Then::PortOpened | Then::RouterLater => {}
+        Then::StraightSlows => {
+            if let Some(g) = home_gate {
+                world.slow(g, [82, 21, 7, 9].into(), 250)?;
+            }
+            // How long until the film's pieces come faster than it plays again.
+            let mut quick = 0;
+            while quick < 4 && broken.elapsed() < Duration::from_secs(60) {
+                let from = Instant::now();
+                let came = get(&at, port, &secret, PIECE, Duration::from_secs(15)).await;
+                let quickly =
+                    came.is_ok() && from.elapsed() < Duration::from_millis(PIECE * 8 / FILM_KBPS);
+                quick = if quickly { quick + 1 } else { 0 };
+                if quick == 1 {
+                    done.gap = Some(broken.elapsed().as_secs_f64());
+                }
+                sleep(Duration::from_millis(PIECE * 8 / FILM_KBPS / 4)).await;
+            }
+            done.after = device.path();
+            if quick < 4 {
+                (done.gap, done.words) = (None, "the film stayed slow".into());
+            }
+            return Ok(done);
+        }
         Then::Moves(_) => {
             if let Some((v4, v6, gate)) = next {
                 world.joins(away, v4, v6, gate)?;

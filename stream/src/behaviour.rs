@@ -74,6 +74,7 @@ impl NetworkBehaviour for Behaviour {
         _: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
         Ok(Handler::new(
+            connection_id,
             peer,
             self.shared.clone(),
             Shared::lock(&self.shared).receiver(peer, connection_id),
@@ -89,6 +90,7 @@ impl NetworkBehaviour for Behaviour {
         _: PortUse,
     ) -> Result<THandler<Self>, ConnectionDenied> {
         Ok(Handler::new(
+            connection_id,
             peer,
             self.shared.clone(),
             Shared::lock(&self.shared).receiver(peer, connection_id),
