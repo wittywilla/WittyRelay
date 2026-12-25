@@ -467,6 +467,11 @@ impl Relay {
                         }
                     }
                     _ = c.stop.notified() => break,
+                    gone = c.registry.parted() => {
+                        for server in gone {
+                            let _ = swarm.disconnect_peer_id(server);
+                        }
+                    }
                     ev = swarm.select_next_some() => c.on_event(&mut swarm, ev),
                     Some((_, mut s)) = info_in.next() => {
                         let offer = c.current_offer();

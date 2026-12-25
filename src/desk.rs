@@ -132,6 +132,12 @@ impl Desk {
         upkeep(self.m.clone(), self.registry.clone(), self.bw.clone()).await;
     }
 
+    /// Waits until servers are cut off, and says which. Whoever runs the node closes their connections, which tells
+    /// them at once.
+    pub async fn parted(&self) -> Vec<PeerId> {
+        self.registry.parted().await
+    }
+
     /// Takes a registration from a stream of [`crate::protocol::PROTO_REGISTER`]. `ip` is where it came from.
     pub async fn register(&self, peer: PeerId, ip: Option<IpAddr>, mut stream: libp2p::Stream) {
         let talk = async {
