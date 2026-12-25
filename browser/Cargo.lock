@@ -2028,6 +2028,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wittyrelay-code",
  "wittyrelay-file",
  "wittyrelay-flow",
 ]

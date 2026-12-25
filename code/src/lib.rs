@@ -8,6 +8,8 @@
 //! (2, big-endian), how many places follow (1), each place (4 and an IPv4 address, 6 and an IPv6 address, or 1, a
 //! length and a name), and the first 4 bytes of the SHA-256 of all of that, so that a slip is seen at once.
 
+pub mod link;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use sha2::{Digest, Sha256};

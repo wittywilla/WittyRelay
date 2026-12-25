@@ -4,7 +4,7 @@ const m=await import('/wittyrelay_browser.js'); await m.default();
 const t0=performance.now(), at=()=>Math.round(performance.now()-t0), log=[]; const say=(...a)=>log.push([at(),...a].join(' '))
 const bytes=Uint8Array.from(atob(A.file),c=>c.charCodeAt(0));
 say('without password', m.read_file(bytes,undefined)); say('wrong', m.read_file(bytes,'no such words here at all'));
-const c=JSON.parse(m.read_file(bytes,A.password)).contents; say('opened', c.server.name, c.addrs.filter(a=>a.includes('webrtc')).join('\n    '));
+const c=JSON.parse(A.link?m.read_link('https://example.org/connect#'+A.link.slice(13)):m.read_file(bytes,A.password)).contents; say('opened', c.server.name, c.addrs.filter(a=>a.includes('webrtc')).join('\n    '));
 const seed=crypto.getRandomValues(new Uint8Array(32));
 try{ say('enrol', await m.enrol(c.server.id,c.addrs,c.invite.secret,'Chromium',seed)) }catch(e){ say('enrol failed',e.message); return log }
 const w=new m.Way(seed);
