@@ -72,6 +72,8 @@ enum Then {
     NewAddress,
     /// The device sleeps for this many seconds.
     Sleeps(u64),
+    /// Once the server knows that nobody can reach it, somebody opens its port in the router by hand.
+    PortOpened,
 }
 
 struct Row {
@@ -248,6 +250,12 @@ const ROWS: &[Row] = &[
         relay: Relay::Friend(Net::HomeOpens),
         then: Then::Nothing,
     },
+    row(
+        "port opened by hand, later",
+        Net::Home,
+        Net::Home,
+        Then::PortOpened,
+    ),
     row("device sleeps 12 s", Net::Home, Net::Home, Then::Sleeps(12)),
 ];
 
@@ -445,6 +453,25 @@ impl Program {
         })
         .await
         .ok()?
+    }
+
+    /// Waits until its latest state says this.
+    async fn says_now(&self, what: &str, value: &str, secs: u64) -> bool {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            let now = self
+                .said
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(_, v)| v["type"] == "state")
+                .is_some_and(|(_, v)| v[what] == value);
+            if now {
+                return true;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        false
     }
 
     fn path(&self) -> String {
@@ -727,6 +754,7 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let home = world.host()?;
     let (v4, v6, home_gate) = build(&world, row.home, 1, 1)?;
     world.joins(home, v4, v6, home_gate)?;
+    let home_at = v4;
     let away = world.host()?;
     let (v4, v6, gate) = build(&world, row.away, 2, 1)?;
     world.joins(away, v4, v6, gate)?;
@@ -914,10 +942,30 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     if row.then == Then::Nothing {
         return Ok(done);
     }
+    if row.then == Then::PortOpened {
+        // How long until the server says the right thing, before and after.
+        let from = Instant::now();
+        if !server.says_now("reachability", "private", 100).await {
+            done.words = "it never said that nobody can reach it".into();
+            return Ok(done);
+        }
+        done.words = format!("\"no\" after {:.0} s", from.elapsed().as_secs_f64());
+        // Its other addresses may still be being tried for the first time.
+        sleep(Duration::from_secs(75)).await;
+        if let (Some(g), Some(to)) = (home_gate, home_at) {
+            world.open_port(g, 24000, to)?;
+        }
+        let from = Instant::now();
+        if server.says_now("reachability", "public", 330).await {
+            done.gap = Some(from.elapsed().as_secs_f64());
+            done.after = "reachable".into();
+        }
+        return Ok(done);
+    }
     let _ = get(&at, port, &secret, PIECE, Duration::from_secs(10)).await;
     let broken = Instant::now();
     match row.then {
-        Then::Nothing => {}
+        Then::Nothing | Then::PortOpened => {}
         Then::Moves(to) => {
             let (v4, v6, gate) = build(&world, to, 2, 2)?;
             world.joins(away, v4, v6, gate)?;
