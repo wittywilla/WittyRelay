@@ -10,6 +10,8 @@ total-rate and per-address limits, and admission hooks added. The original
 copyright and permission notice is kept at the top of each adapted file.
 The QUIC transport in quic/ is that of libp2p-quic 0.14.0, part of rust-libp2p (MIT;
 Copyright 2017-2020 Parity Technologies (UK) Ltd.), with another congestion control.
+The streams in stream/ are those of libp2p-stream 0.5.0-alpha, part of rust-libp2p (MIT; Copyright
+Protocol Labs and the rust-libp2p contributors), which take the best connection.
 The data channel in browser/src/channel.rs is that of libp2p-webrtc-websys 0.5.0, part of rust-libp2p
 (MIT; Copyright Protocol Labs and Doug Anderson), with other limits.
 

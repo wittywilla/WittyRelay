@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 libp2p = { version = "0.57", default-features = false, features = ["noise", "yamux", "identify", "ping", "relay", "macros", "ed25519"] }
-libp2p-stream = "0.5.0-alpha"
+libp2p-stream = { package = "wittyrelay-stream", path = "../stream" }
 libp2p-webrtc-utils = "0.5"
 wittyrelay-flow = { path = "../flow" }
 wittyrelay-file = { path = "../file" }
