@@ -985,6 +985,7 @@ mod tests {
                 key: TEST_KEY.into(),
                 name: String::new(),
                 devices: vec![],
+                invites: vec![],
             },
         );
         assert!(res.ok, "{res:?}");
