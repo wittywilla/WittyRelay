@@ -6,7 +6,7 @@ import { test, expect } from '@playwright/test'
 test.describe.configure({ mode: 'serial' })
 
 const password = 'an e2e test password'
-const pages = ['/status', '/health', '/settings', '/connect']
+const pages = ['/status', '/health', '/settings', '/connect', '/public']
 
 let page
 const problems = []
@@ -65,8 +65,18 @@ test('first run: the setup token sets the password', async () => {
   await page.getByRole('button', { name: 'Set password and sign in' }).click()
   await expect(page).toHaveURL(/\/connect\?welcome=1$/)
   await expect(page.getByRole('status')).toContainText('password is set')
-  await expect(page.getByRole('heading', { name: 'Add the relay on the server' })).toBeVisible()
-  await expect(page.locator('#compose')).toContainText('WITTYRELAY_ADMIN')
+  await expect(page.getByRole('heading', { name: 'New relay code' })).toBeVisible()
+})
+
+test('a relay code is shown with its picture only when asked for', async () => {
+  await page.goto('/connect')
+  await expect(page.locator('#code')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Show the code for Grandma' }).click()
+  await expect(page.getByRole('heading', { name: 'Grandma' })).toBeVisible()
+  await expect(page.locator('#code')).toContainText(/^wittyrelay:/)
+  await expect(page.getByRole('img', { name: 'The relay code as a QR picture' })).toBeVisible()
+  await page.getByRole('link', { name: 'Done' }).click()
+  await expect(page.locator('#code')).toHaveCount(0)
 })
 
 test('status shows counts and keeps itself current', async () => {
@@ -77,7 +87,7 @@ test('status shows counts and keeps itself current', async () => {
   await expect(page.locator('[data-k="servers"]').first()).toHaveText('5')
   await expect(page.getByRole('cell', { name: 'srv-1c9e4a', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop serving srv-1c9e4a' })).toBeVisible()
-  await expect(page.getByText('Registration without a right access key')).toBeVisible()
+  await expect(page.getByText('Server without a code of this relay')).toBeVisible()
   const relayed = page.locator('[data-k="relayed"]')
   const before = await relayed.textContent()
   await expect(relayed).not.toHaveText(before, { timeout: 12_000 })

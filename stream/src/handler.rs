@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright Protocol Labs and the rust-libp2p contributors, WittyWilla and contributors
+
 use std::{
     convert::Infallible,
     io,

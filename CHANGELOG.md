@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- **`wittyrelay code` right after the relay started** waits until the relay knows its address. It often said that the address isn't known.
 - **The admin page and the log name the server's page as it is from WittyMediaServer 0.9.0** (#21): Settings →
   Remote access → Advanced and other ways in → Private connections → Your own WittyRelay. The version is 0.3.0.
 - **Admin page: a link to part of a page lands below the top bar** (#13). Skip to content, and the sections on

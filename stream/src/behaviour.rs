@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright Protocol Labs and the rust-libp2p contributors, WittyWilla and contributors
+
 use core::fmt;
 use std::{
     sync::{Arc, Mutex},

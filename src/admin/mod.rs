@@ -383,7 +383,7 @@ impl Server {
         h(
             &mut r,
             "permissions-policy",
-            "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+            "camera=(), microphone=(), geolocation=()",
         );
         h(
             &mut r,
