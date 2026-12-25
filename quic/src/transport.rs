@@ -33,7 +33,7 @@ use std::{
 };
 
 use futures::{
-    channel::oneshot,
+    channel::{mpsc, oneshot},
     future::{BoxFuture, Either},
     prelude::*,
     ready,
@@ -82,6 +82,8 @@ pub struct GenTransport<P: Provider> {
     waker: Option<Waker>,
     /// Holepunching attempts
     hole_punch_attempts: HashMap<SocketAddr, oneshot::Sender<Connecting>>,
+    /// Who shares the listeners' port.
+    share: Option<mpsc::UnboundedSender<crate::shared::Shared>>,
 }
 
 #[expect(deprecated)]
@@ -90,6 +92,7 @@ impl<P: Provider> GenTransport<P> {
     pub fn new(config: Config) -> Self {
         let handshake_timeout = config.handshake_timeout;
         let support_draft_29 = config.support_draft_29;
+        let share = config.share.clone();
         let quinn_config = config.into();
         Self {
             listeners: SelectAll::new(),
@@ -99,6 +102,7 @@ impl<P: Provider> GenTransport<P> {
             waker: None,
             support_draft_29,
             hole_punch_attempts: Default::default(),
+            share,
         }
     }
 
@@ -107,20 +111,33 @@ impl<P: Provider> GenTransport<P> {
         endpoint_config: quinn::EndpointConfig,
         server_config: Option<quinn::ServerConfig>,
         socket: UdpSocket,
+        share: Option<&mpsc::UnboundedSender<crate::shared::Shared>>,
     ) -> Result<quinn::Endpoint, Error> {
         use crate::provider::Runtime;
         match P::runtime() {
             #[cfg(feature = "tokio")]
             Runtime::Tokio => {
                 let runtime = std::sync::Arc::new(quinn::TokioRuntime);
-                let endpoint =
-                    quinn::Endpoint::new(endpoint_config, server_config, socket, runtime)?;
+                let endpoint = match share {
+                    None => quinn::Endpoint::new(endpoint_config, server_config, socket, runtime)?,
+                    Some(with) => {
+                        let socket = quinn::Runtime::wrap_udp_socket(&*runtime, socket)?;
+                        let (socket, shared) = crate::shared::split(socket)?;
+                        let _ = with.unbounded_send(shared);
+                        quinn::Endpoint::new_with_abstract_socket(
+                            endpoint_config,
+                            server_config,
+                            socket,
+                            runtime,
+                        )?
+                    }
+                };
                 Ok(endpoint)
             }
             Runtime::Dummy => {
                 let _ = endpoint_config;
                 let _ = server_config;
-                let _ = socket;
+                let _ = (socket, share);
                 let err = std::io::Error::other("no async runtime found");
                 Err(Error::Io(err))
             }
@@ -206,7 +223,7 @@ impl<P: Provider> GenTransport<P> {
         };
         let socket = UdpSocket::bind(listen_socket_addr)?;
         let endpoint_config = self.quinn_config.endpoint_config.clone();
-        let endpoint = Self::new_endpoint(endpoint_config, None, socket)?;
+        let endpoint = Self::new_endpoint(endpoint_config, None, socket, None)?;
         Ok(endpoint)
     }
 }
@@ -228,7 +245,12 @@ impl<P: Provider> Transport for GenTransport<P> {
         let socket = self.create_socket(socket_addr).map_err(Self::Error::from)?;
 
         let socket_c = socket.try_clone().map_err(Self::Error::from)?;
-        let endpoint = Self::new_endpoint(endpoint_config, Some(server_config), socket)?;
+        let endpoint = Self::new_endpoint(
+            endpoint_config,
+            Some(server_config),
+            socket,
+            self.share.as_ref(),
+        )?;
         let listener = Listener::new(
             listener_id,
             socket_c,

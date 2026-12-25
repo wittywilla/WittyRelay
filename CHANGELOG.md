@@ -4,6 +4,9 @@
 
 ### New
 
+- **Browsers can come in too**, on the same UDP port and without a certificate from anybody: a web page reaches a server
+  through the relay, and straight wherever the routers allow it. A relay for everybody only introduces pages to servers
+  and passes nothing else on. The page's half is `browser/`, described in [docs/BROWSER.md](docs/BROWSER.md).
 - **`.wittyrelay` files**, in `file/` and described in `docs/FILE.md`: an invitation or a relay code to send or to put on a USB stick, signed by the server it is for and locked with a password.
 - **One code instead of an address and a key.** `wittyrelay code` shows a text and a QR with all a server needs. Each code is its own: it has a name, lets in as many servers as you say, and can be taken back at once.
 - **One line installs it** on a Linux computer with systemd: `install.sh` puts the program in its place, starts it with the computer, opens the port in this computer's firewall and shows the code. `--remove` takes all of it away again.

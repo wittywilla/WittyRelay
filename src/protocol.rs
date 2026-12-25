@@ -52,6 +52,9 @@ pub struct Offer {
     pub circuits: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
+    /// For browsers: the hash of the relay's certificate. They come in at its UDP port.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub web: String,
     /// Said by a relay for everybody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public: Option<About>,

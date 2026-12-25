@@ -1,0 +1,48 @@
+# The way from a web page to a server at home: libp2p as WebAssembly, over the browser's WebRTC.
+# Its own workspace: it is only ever built for wasm32-unknown-unknown (see build.sh).
+[package]
+name = "wittyrelay-browser"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/wittywilla/WittyRelay"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+libp2p = { version = "0.57", default-features = false, features = ["noise", "yamux", "identify", "ping", "relay", "macros", "ed25519"] }
+libp2p-stream = "0.5.0-alpha"
+libp2p-webrtc-utils = "0.5"
+wittyrelay-flow = { path = "../flow" }
+wittyrelay-file = { path = "../file" }
+sha2 = "0.11"
+ed25519-dalek = "3"
+futures = "0.3"
+bytes = "1"
+tracing = "0.1"
+send_wrapper = { version = "0.6", features = ["futures"] }
+hex = "0.4"
+httparse = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Event", "MessageEvent", "RtcCertificate", "RtcConfiguration", "RtcDataChannel", "RtcDataChannelEvent", "RtcDataChannelInit", "RtcDataChannelState", "RtcDataChannelType", "RtcIceCandidate", "RtcIceGatheringState", "RtcIceServer", "RtcPeerConnection", "RtcPeerConnectionIceEvent", "RtcSdpType", "RtcSessionDescription", "RtcSessionDescriptionInit", "RtcSignalingState"] }
+futures-timer = { version = "3", features = ["wasm-bindgen"] }
+rand = "0.10"
+# Each of these gets its random numbers from the browser.
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[workspace]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+opt-level = "s"

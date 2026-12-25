@@ -44,6 +44,24 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/idle-memory.sh
 
+  browser:
+    name: the half for web pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal -c clippy -t wasm32-unknown-unknown && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: browser
+      - name: The tool that makes the JavaScript, at the version of the lock file
+        run: cargo install --locked wasm-bindgen-cli --version "$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' browser/Cargo.lock)"
+      - run: sh browser/build.sh "$PWD/page"
+      - name: Small enough
+        run: test "$(gzip -9c page/wittyrelay_browser_bg.wasm | wc -c)" -lt 1000000
+
   install:
     name: the installer, on a Linux with systemd
     runs-on: ubuntu-latest
