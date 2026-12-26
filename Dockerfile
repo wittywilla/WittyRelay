@@ -20,6 +20,7 @@ COPY quic ./quic
 COPY stream ./stream
 COPY web-transport ./web-transport
 COPY flow ./flow
+COPY scripts/build.sh scripts/no-paths.sh ./scripts/
 ENV WITTYRELAY_VERSION=${VERSION} CARGO_TARGET_DIR=/target
 RUN case "$TARGETARCH" in \
       amd64) t=x86_64-unknown-linux-musl ;; \
@@ -27,7 +28,8 @@ RUN case "$TARGETARCH" in \
       *) echo "unsupported architecture $TARGETARCH"; exit 1 ;; \
     esac \
  && rustup target add "$t" \
- && cargo zigbuild --release --locked --target "$t" --bin wittyrelay \
+ && sh scripts/build.sh "$t" zigbuild \
+ && sh scripts/no-paths.sh "/target/$t/release/wittyrelay" \
  && install -D "/target/$t/release/wittyrelay" /out/wittyrelay \
  && mkdir -p /out/data
 

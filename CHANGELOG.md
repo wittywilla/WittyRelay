@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- **The programs name no folder of the computer that built them.** `scripts/build.sh` builds them, and `scripts/no-paths.sh` looks.
 - **`wittyrelay code` right after the relay started** waits until the relay knows its address. It often said that the address isn't known.
 - **The admin page and the log name the server's page as it is from WittyMediaServer 0.9.0** (#21): Settings →
   Remote access → Advanced and other ways in → Private connections → Your own WittyRelay. The version is 0.3.0.
