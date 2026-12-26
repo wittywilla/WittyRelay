@@ -4239,9 +4239,11 @@ name = "wittyrelay-stream"
 version = "0.3.0"
 dependencies = [
  "futures",
+ "libp2p",
  "libp2p-core",
  "libp2p-identity",
  "libp2p-swarm",
+ "tokio",
  "tracing",
 ]
 

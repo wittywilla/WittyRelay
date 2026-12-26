@@ -19,8 +19,8 @@ use wittyrelay_file::{Contents, Invitation, Kind, Opened, Server};
 
 use crate::{Outcome, Program, Tools, get, key, world::World};
 
-const SECRET: &str = "testbed-invitation-0123456789";
-const PASSWORD: &str = "a password for the testbed";
+pub const SECRET: &str = "testbed-invitation-0123456789";
+pub const PASSWORD: &str = "a password for the testbed";
 
 /// The ID that the server's relay lets in for as long as the invitation is open.
 pub fn enrol_id() -> String {
@@ -62,7 +62,7 @@ async fn next(program: &Program, kind: &str, secs: u64) -> Said<Value> {
 }
 
 impl Setup<'_> {
-    fn file(&self, addrs: Vec<String>) -> Said<Vec<u8>> {
+    pub fn file(&self, addrs: Vec<String>) -> Said<Vec<u8>> {
         let seed = STANDARD
             .decode(self.server_key)
             .map_err(|e| e.to_string())?;

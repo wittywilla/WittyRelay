@@ -19,7 +19,7 @@ use futures::{
 };
 use futures_timer::Delay;
 use libp2p::{
-    Multiaddr, PeerId, Stream, StreamProtocol, Swarm, SwarmBuilder, identify,
+    Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder, identify,
     identity::Keypair,
     multiaddr::Protocol,
     noise, ping, relay,
@@ -29,7 +29,7 @@ use libp2p::{
     },
     yamux,
 };
-use libp2p_stream::{Control, OpenStreamError};
+use libp2p_stream::{Control, OpenStreamError, Stream};
 
 use crate::{
     meet::LOOK,

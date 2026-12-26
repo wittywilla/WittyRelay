@@ -16,8 +16,13 @@
 - **Films keep their speed on lines that lose packets**, such as Wi-Fi and mobile networks, and a connection goes on when the server's address changes. The QUIC transport is ours for that: `quic/`.
 - **Of several connections, the best is used:** straight over UDP before TCP, and either before the relay. libp2p takes any
   of them, and a film could crawl beside a better one. Many streams are asked for at once, too: `stream/`.
+- **A film goes on when the straight way takes the relay's place.** In a browser, what was still loading through the
+  relay could wait for ever; now it ends at once and is asked for again on the better connection.
+- **Browsers find a relay at any of its addresses**, not only the first one it names, which may be of a kind their
+  network hasn't got.
+- **The testbed opens the real page in real browsers**, Chromium and Firefox, in eight of its networks: `docs/BROWSER.md`.
 - **After a restart, servers and devices know at once** that their old connections are gone.
-- **`testbed/run`** tries the real programs over 32 simulated networks and says what connects.
+- **`testbed/run`** tries the real programs over 34 simulated networks and says what connects.
 - **Easier to run your own.** `docker compose up` builds and starts it, the plain program keeps its data in your own folder, and an access key is made on the first start when none is named.
 - **The log no longer holds anyone's address.**
 - **Sign-in and first-run are one centred card** with the relay's mark and name (the name you gave it, if any), its messages and the version inside it.

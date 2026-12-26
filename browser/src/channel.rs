@@ -28,6 +28,29 @@ const UNREAD: usize = 8 * 1024 * 1024;
 /// How much the browser is given to send ahead.
 const AHEAD: usize = 256 * 1024;
 
+/// Everyone who may be waiting for a channel, and whether its connection was closed from this side. A browser may say
+/// "open" of such a channel for a while, and fires no event.
+#[derive(Debug)]
+pub(crate) struct Ending {
+    over: AtomicBool,
+    wakers: [Rc<AtomicWaker>; 4],
+}
+
+impl Ending {
+    fn wake(&self) {
+        self.wakers.iter().for_each(|w| w.wake());
+    }
+
+    pub(crate) fn end(&self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    fn is_over(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PollDataChannel {
     /// The [`RtcDataChannel`] being wrapped.
@@ -54,6 +77,8 @@ pub(crate) struct PollDataChannel {
     /// Failing these will (very likely),
     /// cause the application developer to drop the stream which resets it.
     overloaded: Rc<AtomicBool>,
+
+    ending: Rc<Ending>,
 
     /// Until the last of the clones is dropped.
     _handlers: Rc<Handlers>,
@@ -108,11 +133,15 @@ impl PollDataChannel {
         let overloaded = Rc::new(AtomicBool::new(false));
 
         let close_waker = Rc::new(AtomicWaker::new());
+        let ending = Rc::new(Ending {
+            over: AtomicBool::new(false),
+            wakers: [&close_waker, &open_waker, &write_waker, &new_data_waker].map(Rc::clone),
+        });
         let on_close_closure = Closure::new({
-            let wakers = [&close_waker, &open_waker, &write_waker, &new_data_waker].map(Rc::clone);
+            let ending = ending.clone();
 
             // Whoever reads or writes learns it too.
-            move |_: Event| wakers.iter().for_each(|w| w.wake())
+            move |_: Event| ending.wake()
         });
         inner.set_onclose(Some(on_close_closure.as_ref().unchecked_ref()));
 
@@ -148,12 +177,18 @@ impl PollDataChannel {
             write_waker,
             close_waker,
             overloaded,
+            ending,
             _handlers: Rc::new(Handlers {
                 inner,
                 _events: [on_open_closure, on_write_closure, on_close_closure],
                 _message: on_message_closure,
             }),
         }
+    }
+
+    /// To be told when the whole connection is closed from this side.
+    pub(crate) fn ending(&self) -> &Rc<Ending> {
+        &self.ending
     }
 
     /// Returns the [RtcDataChannelState] of the [RtcDataChannel]
@@ -168,6 +203,9 @@ impl PollDataChannel {
 
     /// Whether the data channel is ready for reading or writing.
     fn poll_ready(&mut self, cx: &mut Context) -> Poll<io::Result<()>> {
+        if self.ending.is_over() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         match self.ready_state() {
             RtcDataChannelState::Connecting => {
                 self.open_waker.register(cx.waker());
@@ -253,13 +291,16 @@ impl AsyncWrite for PollDataChannel {
         if self.buffered_amount() <= AHEAD {
             return Poll::Ready(Ok(()));
         }
+        if self.ending.is_over() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
 
         self.write_waker.register(cx.waker());
         Poll::Pending
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.ready_state() == RtcDataChannelState::Closed {
+        if self.ending.is_over() || self.ready_state() == RtcDataChannelState::Closed {
             return Poll::Ready(Ok(()));
         }
 

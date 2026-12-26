@@ -8,6 +8,7 @@
 //! Not simulated: a real provider's oddities. A row that works here is not proof for real networks; one that doesn't
 //! work here won't work there either.
 
+mod page;
 mod television;
 mod world;
 
@@ -79,8 +80,12 @@ enum Then {
     RouterLater,
     /// The provider slows the straight way down, and only that.
     StraightSlows,
+    /// The film is one file, asked for once while only the relay is there: it goes on when the straight way comes.
+    OneFile,
     /// No film at first: a phone hands a television beside it an invitation's file, with a password or without.
     SetsUpTv(bool),
+    /// No program at the far end: the Connect page in this browser, with an invitation.
+    OpensPage(&'static str),
 }
 
 struct Row {
@@ -277,6 +282,18 @@ const ROWS: &[Row] = &[
         Then::StraightSlows,
     ),
     row(
+        "a film as one file, begun through the relay",
+        Net::Home,
+        Net::Home,
+        Then::OneFile,
+    ),
+    row(
+        "the same one file on a bad line",
+        Net::Home,
+        Net::Bad,
+        Then::OneFile,
+    ),
+    row(
         "a phone sets up a TV with a file",
         Net::Strict,
         Net::Strict,
@@ -289,6 +306,60 @@ const ROWS: &[Row] = &[
         Then::SetsUpTv(true),
     ),
     row("device sleeps 12 s", Net::Home, Net::Home, Then::Sleeps(12)),
+];
+
+/// Only with a built Connect page: `page=` names its folder and `node=` the program that runs its script.
+const PAGES: &[Row] = &[
+    row(
+        "page: home router - home router",
+        Net::Home,
+        Net::Home,
+        Then::OpensPage("chromium"),
+    ),
+    row(
+        "page: the same in Firefox",
+        Net::Home,
+        Net::Home,
+        Then::OpensPage("firefox"),
+    ),
+    row(
+        "page: strict router - strict router",
+        Net::Strict,
+        Net::Strict,
+        Then::OpensPage("chromium"),
+    ),
+    row(
+        "page: strict - strict in Firefox",
+        Net::Strict,
+        Net::Strict,
+        Then::OpensPage("firefox"),
+    ),
+    row(
+        "page: carrier's router - mobile",
+        Net::Carrier,
+        Net::Mobile,
+        Then::OpensPage("chromium"),
+    ),
+    row(
+        "page: bad line",
+        Net::Home,
+        Net::Bad,
+        Then::OpensPage("chromium"),
+    ),
+    Row {
+        name: "page: router opens the port, no relay",
+        home: Net::HomeOpens,
+        away: Net::Home,
+        relay: Relay::None,
+        then: Then::OpensPage("chromium"),
+    },
+    Row {
+        name: "page: a friend's server is the relay",
+        home: Net::Strict,
+        away: Net::Strict,
+        relay: Relay::Friend(Net::HomeOpens),
+        then: Then::OpensPage("chromium"),
+    },
 ];
 
 const FILM_KBPS: u64 = 8_000;
@@ -391,6 +462,8 @@ fn build(world: &World, net: Net, side: u8, nth: u8) -> std::io::Result<Place> {
 struct Tools {
     connect: PathBuf,
     relay: PathBuf,
+    page: PathBuf,
+    node: PathBuf,
     work: PathBuf,
     keep: bool,
     /// Programs from before relay codes: an address and a key, on port 4001.
@@ -538,13 +611,39 @@ async fn film_server(space: &str) -> std::io::Result<u16> {
                     }
                 }
                 let text = String::from_utf8_lossy(&head);
+                if text.starts_with("POST ") {
+                    // The page signs in with the code it was given.
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"token\":\"testbed\"}").await;
+                    return;
+                }
                 let size: u64 = text
                     .split_whitespace()
                     .nth(1)
                     .and_then(|p| p.rsplit('/').next()?.parse().ok())
                     .unwrap_or(0);
+                // A part of it, as `bytes=from-` or `bytes=from-to`.
+                let part = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("range: bytes=")?
+                            .split('-')
+                            .next()?
+                            .parse()
+                            .ok()
+                    })
+                    .filter(|from: &u64| *from < size);
+                let from = part.unwrap_or(0);
+                let is = match part {
+                    Some(_) => format!(
+                        "206 Partial Content\r\nContent-Range: bytes {from}-{}/{size}",
+                        size - 1
+                    ),
+                    None => "200 OK".to_owned(),
+                };
+                let size = size - from;
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 {is}\r\nAccept-Ranges: bytes\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
                 );
                 let _ = s.write_all(head.as_bytes()).await;
                 let mut left = size;
@@ -626,6 +725,55 @@ async fn get(
         Ok(Err(e)) => Err(e),
         Err(_) => Err(format!("{} KB in {wait:?}", came.load(Relaxed) / 1000)),
     }
+}
+
+/// Plays one file for so long, at the film's own speed, from the moment there is any way. Where a request ends early the
+/// rest is asked for, as players do. Says the longest wait for data and how often it was asked again.
+async fn one_file(space: &str, port: u16, secret: &str, secs: u64) -> Result<(f64, u32), String> {
+    let size = secs * FILM_KBPS / 8 * 1000;
+    let (mut got, mut asked, mut longest) = (0, 0, 0.0_f64);
+    let from = Instant::now();
+    let mut last = from;
+    while got < size {
+        if last.elapsed() > Duration::from_secs(15) {
+            return Err(format!("the file stood still after {got} bytes"));
+        }
+        asked += 1;
+        let talk = async {
+            let socket = socket_in(space)?;
+            let mut s = TcpSocket::from_std_stream(socket.into())
+                .connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())
+                .await?;
+            let ask = format!(
+                "GET /{size} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-witty-connect: {secret}\r\nRange: bytes={got}-\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(ask.as_bytes()).await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await?);
+            }
+            Ok::<_, std::io::Error>(head.starts_with(b"HTTP/1.1 206").then_some(s))
+        };
+        let Ok(Ok(Some(mut s))) = timeout(Duration::from_secs(10), talk).await else {
+            sleep(Duration::from_millis(200)).await;
+            continue;
+        };
+        let mut buf = vec![0; 65_536];
+        while got < size {
+            let wait = Instant::now();
+            match timeout(Duration::from_secs(15), s.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => got += n as u64,
+                Err(_) => return Err(format!("the file stood still after {got} bytes")),
+                _ => break,
+            }
+            longest = longest.max(wait.elapsed().as_secs_f64());
+            last = Instant::now();
+            // No faster than it plays.
+            let due = from + Duration::from_millis(got * 8 / FILM_KBPS);
+            tokio::time::sleep_until(due.into()).await;
+        }
+    }
+    Ok((longest, asked - 1))
 }
 
 /// The relay's own settings: a public address on both kinds of internet, and nothing held back.
@@ -867,6 +1015,15 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
             server_id: &server_id,
             locked,
         }),
+        Then::OpensPage(_) => Some(television::Setup {
+            tools,
+            world: &world,
+            dir: &dir,
+            gate,
+            server_key: &server_key,
+            server_id: &server_id,
+            locked: true,
+        }),
         _ => None,
     };
     if sets_up.is_some() {
@@ -903,23 +1060,22 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     }
     sleep(Duration::from_secs(1)).await;
     // What the device was told when it was let in, on the same network at home or by an invite.
-    let mut addrs: Vec<String> = server
-        .said
-        .borrow()
-        .iter()
-        .rev()
-        .find(|(_, v)| v["type"] == "addrs")
-        .and_then(|(_, v)| {
-            Some(
-                v["addrs"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(|a| a.as_str().map(str::to_owned))
-                    .collect(),
-            )
-        })
-        .unwrap_or_default();
+    let told = |what: &str| -> Vec<String> {
+        let said = server.said.borrow();
+        let last = said.iter().rev().find(|(_, v)| v["type"] == "addrs");
+        let list = last.and_then(|(_, v)| v[what].as_array());
+        list.into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (mut addrs, web) = (told("addrs"), told("web"));
     addrs.truncate(12);
+    if let (Some(setup), Then::OpensPage(browser)) = (&sets_up, row.then) {
+        return setup
+            .page(away, browser, &mut server, settings, addrs, web)
+            .await;
+    }
     if let Some(setup) = sets_up {
         return setup.run(away, &mut server, settings, addrs, &relays).await;
     }
@@ -946,6 +1102,24 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let through = |v: &Value| {
         v["type"] == "state" && matches!(v["path"].as_str(), Some("local" | "direct" | "relayed"))
     };
+    if row.then == Then::OneFile {
+        let (played, connected) = tokio::join!(
+            one_file(&at, port, &secret, 60),
+            device.hears(Duration::from_secs(25), through)
+        );
+        done.connected = connected.map(|(at, _)| (at - from).as_secs_f64());
+        done.path = device.path();
+        match played {
+            Ok((longest, again)) => {
+                done.picture = done.connected;
+                (done.gap, done.mbit) = (Some(longest), FILM_KBPS as f64 / 1000.0);
+                done.after = device.path();
+                done.words = format!("a minute of it, asked again {again} times");
+            }
+            Err(e) => done.words = e,
+        }
+        return Ok(done);
+    }
     let (picture, connected) = tokio::join!(
         async {
             let until = Instant::now() + Duration::from_secs(25);
@@ -996,7 +1170,7 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     }
     if matches!(
         row.then,
-        Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+        Then::Nothing | Then::RouterLater | Then::SetsUpTv(_) | Then::OpensPage(_) | Then::OneFile
     ) {
         return Ok(done);
     }
@@ -1029,7 +1203,12 @@ async fn try_row(tools: &Tools, row: &Row, nth: usize) -> std::io::Result<Outcom
     let broken = Instant::now();
     let mut steps: Vec<(&str, Instant)> = Vec::new();
     match row.then {
-        Then::Nothing | Then::PortOpened | Then::RouterLater | Then::SetsUpTv(_) => {}
+        Then::Nothing
+        | Then::PortOpened
+        | Then::RouterLater
+        | Then::SetsUpTv(_)
+        | Then::OpensPage(_)
+        | Then::OneFile => {}
         Then::StraightSlows => {
             if let Some(g) = home_gate {
                 world.slow(g, [82, 21, 7, 9].into(), 250)?;
@@ -1179,6 +1358,8 @@ async fn main() -> std::io::Result<()> {
     let tools = Arc::new(Tools {
         connect: path("connect"),
         relay: path("relay"),
+        page: path("page"),
+        node: path("node"),
         work: path("work"),
         keep: opts.contains_key("keep"),
         old: opts.contains_key("old"),
@@ -1191,7 +1372,8 @@ async fn main() -> std::io::Result<()> {
             .unwrap_or(8),
     ));
     let mut tasks = Vec::new();
-    for (i, row) in ROWS.iter().enumerate() {
+    let pages = if page::there(&tools) { PAGES } else { &[] };
+    for (i, row) in ROWS.iter().chain(pages).enumerate() {
         if !only.is_empty()
             && !only
                 .iter()
@@ -1230,13 +1412,13 @@ async fn main() -> std::io::Result<()> {
         let ok = done.picture.is_some()
             && (matches!(
                 row.then,
-                Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+                Then::Nothing | Then::RouterLater | Then::SetsUpTv(_) | Then::OpensPage(_)
             ) || done.gap.is_some());
         all += 1;
         works += usize::from(ok);
         let then = if matches!(
             row.then,
-            Then::Nothing | Then::RouterLater | Then::SetsUpTv(_)
+            Then::Nothing | Then::RouterLater | Then::SetsUpTv(_) | Then::OpensPage(_)
         ) {
             String::new()
         } else {

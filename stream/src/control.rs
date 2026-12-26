@@ -14,10 +14,10 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use libp2p_identity::PeerId;
-use libp2p_swarm::{Stream, StreamProtocol};
+use libp2p_swarm::StreamProtocol;
 
 use crate::{
-    AlreadyRegistered,
+    AlreadyRegistered, Stream,
     handler::NewStream,
     shared::{Incoming, Shared},
 };

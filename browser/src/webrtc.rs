@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     net::SocketAddr,
     pin::Pin,
-    rc::Rc,
+    rc::{Rc, Weak},
     task::{Context, Poll, Waker, ready},
     time::Duration,
 };
@@ -40,12 +40,14 @@ use web_sys::{
     RtcSessionDescriptionInit, RtcSignalingState,
 };
 
-use crate::channel::PollDataChannel;
+use crate::channel::{Ending, PollDataChannel};
 
 /// How long one try takes at most: through a router that has to be opened first it takes a few seconds.
 const CONNECT: Duration = Duration::from_secs(12);
 /// How long the browser gets to learn its own address.
 const LOOK: Duration = Duration::from_secs(3);
+/// How long it waits for its address on the other internet, IPv4 or IPv6, once one is known.
+const OTHER: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -77,27 +79,52 @@ pub struct Ready {
     pub seen: Vec<SocketAddr>,
 }
 
-/// Closes the browser's connection with the last who uses it.
-struct Pc(RtcPeerConnection);
+/// Closes the browser's connection with the last who uses it. It knows who waits for one of its channels.
+struct Pc(RtcPeerConnection, RefCell<Vec<Weak<Ending>>>);
+
+impl Pc {
+    fn channel(&self, inner: RtcDataChannel) -> PollDataChannel {
+        let channel = PollDataChannel::new(inner);
+        let mut all = self.1.borrow_mut();
+        all.retain(|w| w.strong_count() > 0);
+        all.push(Rc::downgrade(channel.ending()));
+        channel
+    }
+
+    /// Closing from this side ends every channel, and browsers fire no event for it: whoever reads one is told here,
+    /// or a film that was loading would wait for ever.
+    fn close(&self) {
+        self.0.close();
+        let all = self.1.take();
+        for ending in all.iter().filter_map(Weak::upgrade) {
+            ending.end();
+        }
+    }
+}
 
 impl Drop for Pc {
     fn drop(&mut self) {
         self.0.set_ondatachannel(None);
         self.0.set_onconnectionstatechange(None);
         self.0.set_onicecandidate(None);
-        self.0.close();
+        self.close();
     }
 }
 
 /// Makes one ready. `ask` is who is asked where the browser is seen from; nobody, when that isn't needed.
-pub async fn prepare(ask: Option<SocketAddr>) -> Result<Ready, Error> {
+pub async fn prepare(ask: &[SocketAddr]) -> Result<Ready, Error> {
     let config = RtcConfiguration::new();
-    if let Some(at) = ask {
+    let servers = Array::new();
+    for at in ask {
         let server = RtcIceServer::new();
         server.set_urls(&format!("stun:{at}").into());
-        config.set_ice_servers(&Array::of1(&server));
+        servers.push(&server);
     }
-    let pc = Rc::new(Pc(RtcPeerConnection::new_with_configuration(&config)?));
+    config.set_ice_servers(&servers);
+    let pc = Rc::new(Pc(
+        RtcPeerConnection::new_with_configuration(&config)?,
+        RefCell::default(),
+    ));
     let options = RtcDataChannelInit::new();
     options.set_negotiated(true);
     options.set_id(0);
@@ -109,19 +136,20 @@ pub async fn prepare(ask: Option<SocketAddr>) -> Result<Ready, Error> {
     let tell = Closure::<dyn FnMut(_)>::new(move |e: RtcPeerConnectionIceEvent| {
         let _ = tx.unbounded_send(e.candidate().map(|c| c.candidate()));
     });
-    if ask.is_some() {
+    if !ask.is_empty() {
         pc.0.set_onicecandidate(Some(tell.as_ref().unchecked_ref()));
     }
     let offer = JsFuture::from(pc.0.create_offer()).await?;
     JsFuture::from(pc.0.set_local_description(&offer.unchecked_into())).await?;
     let mut seen = Vec::new();
-    if ask.is_some() {
+    if !ask.is_empty() {
         let mut enough = Delay::new(LOOK);
         while let Either::Left((Some(Some(line)), _)) = select(found.next(), &mut enough).await {
             if let Some(at) = outside(&line).filter(|at| !seen.contains(at)) {
                 seen.push(at);
-                // The rest are its own addresses at home, which take longer and help nobody.
-                break;
+                // The rest are its own addresses at home, which take longer and help nobody; only one of the other
+                // kind of internet may still come.
+                enough = Delay::new(OTHER);
             }
         }
         pc.0.set_onicecandidate(None);
@@ -206,7 +234,10 @@ fn fingerprint(sdp: &str) -> Option<Fingerprint> {
 
 /// A connection that was made ready beforehand, for the next dial to one address.
 #[derive(Clone, Default)]
-pub struct Prepared(Rc<RefCell<Option<(SocketAddr, Vec<SocketAddr>, Ready)>>>);
+pub struct Prepared(Rc<RefCell<Option<Held>>>);
+
+/// The address it is asked for by, all of them, and what was made ready.
+type Held = (SocketAddr, Vec<SocketAddr>, Ready);
 
 impl Prepared {
     /// Dialling the first of these addresses uses this one, and tries all of them at once.
@@ -268,7 +299,7 @@ impl libp2p::core::Transport for Transport {
         let dial = async move {
             let (to, ready) = match prepared.held(at) {
                 Some(p) => p,
-                None => (vec![at], prepare(None).await?),
+                None => (vec![at], prepare(&[]).await?),
             };
             connect(ready, &to, print, &key).await
         };
@@ -344,7 +375,7 @@ impl Connection {
             }
         });
         pc.0.set_onconnectionstatechange(Some(on_state.as_ref().unchecked_ref()));
-        let (stream, _) = libp2p_webrtc_utils::Stream::new(PollDataChannel::new(first));
+        let (stream, _) = libp2p_webrtc_utils::Stream::new(pc.channel(first));
         let inner = Inner {
             pc,
             came,
@@ -361,7 +392,7 @@ impl Connection {
 
     fn stream(&mut self, channel: RtcDataChannel) -> Stream {
         channel.set_binary_type(RtcDataChannelType::Arraybuffer);
-        let (stream, left) = libp2p_webrtc_utils::Stream::new(PollDataChannel::new(channel));
+        let (stream, left) = libp2p_webrtc_utils::Stream::new(self.0.pc.channel(channel));
         self.0.left.push(left);
         if let Some(w) = self.0.waker.take() {
             w.wake();
@@ -397,7 +428,7 @@ impl StreamMuxer for Connection {
     }
 
     fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        self.0.pc.0.close();
+        self.0.pc.close();
         Poll::Ready(Ok(()))
     }
 

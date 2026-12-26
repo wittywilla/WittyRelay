@@ -60,6 +60,11 @@ for (let piece; (piece = await a.next()); ) …          // await a.stop() when 
 
 `testbed/web/try.py` does all of it with a real browser between two simulated routers.
 
+`testbed/run` also presses through WittyMediaServer's real Connect page in Chromium and Firefox, over eight simulated
+networks, when it is told where the page is (`npm run build:connect` in its `web/`) and which Node runs the script:
+`PLAYWRIGHT=<folder with playwright> testbed/run page=<web/dist-connect> node=$(which node) page:`. It opens a locked file,
+waits for the server's yes, loads a film, comes back from the page's own list, and comes in with a link.
+
 `testbed/web/safari.sh <folder>` tries the browser's half in a Mac's own WebKit, the engine Safari has, against an answering
 end on the same computer (`examples/webend.rs`). It needs no server and nothing leaves the computer. It shows that WebKit
 connects, reads large answers and stops them; it doesn't show routers, relays or an iPhone.

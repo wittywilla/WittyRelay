@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-async fn answer(mut stream: Flow<libp2p::Stream>) -> std::io::Result<()> {
+async fn answer(mut stream: Flow<libp2p_stream::Stream>) -> std::io::Result<()> {
     let mut head = Vec::new();
     let mut piece = vec![0; 4096];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {

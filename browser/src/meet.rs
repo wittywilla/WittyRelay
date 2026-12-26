@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use futures::future::{Either, select};
+use futures::future::{Either, FutureExt, select, select_ok};
 use futures_timer::Delay;
 use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 
@@ -86,6 +86,40 @@ pub fn usable(server: PeerId, addrs: &[String]) -> Vec<Multiaddr> {
     out
 }
 
+/// The addresses of each relay itself, and one of the server's through it.
+fn relays(circuits: &[Multiaddr]) -> Vec<(PeerId, Vec<Multiaddr>, Multiaddr)> {
+    let mut out: Vec<(PeerId, Vec<Multiaddr>, Multiaddr)> = Vec::new();
+    for circuit in circuits {
+        let Some(relay) = relay_of(circuit) else {
+            continue;
+        };
+        let own = circuit
+            .iter()
+            .take_while(|p| *p != Protocol::P2pCircuit)
+            .collect();
+        match out.iter_mut().find(|(id, ..)| *id == relay) {
+            Some((_, all, _)) => all.push(own),
+            None => out.push((relay, vec![own], circuit.clone())),
+        }
+    }
+    out
+}
+
+/// Through whichever relay answers first. The relay is called at all its addresses before the server is asked for:
+/// libp2p tries only the first address of a relay by itself, and that may be IPv6 on a network without it.
+async fn through(node: &Node, server: PeerId, circuits: &[Multiaddr]) -> Result<(), String> {
+    let tries = relays(circuits).into_iter().map(|(relay, own, circuit)| {
+        async move {
+            if node.way(&relay).is_none() {
+                node.dial(relay, own).await?;
+            }
+            node.dial(server, vec![circuit]).await
+        }
+        .boxed_local()
+    });
+    select_ok(tries).await.map(|_| ())
+}
+
 /// Connects. Says how: `direct`, `relayed`, or `introduced` while only a relay that passes nothing on is there.
 pub async fn connect(
     node: &Node,
@@ -104,16 +138,16 @@ pub async fn connect(
             node.dial(server, straight.clone()).await
         }
     });
-    let through = Box::pin(async {
+    let around = Box::pin(async {
         if relayed.is_empty() {
             return Err("nothing answered at the server's address".to_owned());
         }
         if !straight.is_empty() {
             Delay::new(HEAD_START).await;
         }
-        node.dial(server, relayed.clone()).await
+        through(node, server, &relayed).await
     });
-    match select(near, through).await {
+    match select(near, around).await {
         Either::Left((Ok(()), _)) | Either::Right((Ok(()), _)) => {}
         Either::Left((Err(_), other)) => other.await?,
         Either::Right((Err(e), other)) => other.await.map_err(|_| e)?,
@@ -123,12 +157,13 @@ pub async fn connect(
 
 /// From a relayed connection to a straight one: both ends say where they are seen from and send at the same time.
 pub async fn meet(node: &Node, server: PeerId, relays: &[Multiaddr]) -> Result<(), String> {
-    let ask = relays
-        .iter()
-        .filter(|a| relay_of(a).is_some())
-        .find_map(socket);
+    // Every address of theirs: one of them may be of a kind this network hasn't got.
+    let mut ask: Vec<SocketAddr> = Vec::new();
+    for at in relays.iter().filter(|a| relay_of(a).is_some()) {
+        ask.extend(socket(at).filter(|at| !ask.contains(at) && ask.len() < 4));
+    }
     let go = Box::pin(async {
-        let ready = prepare(ask).await.map_err(|e| e.0)?;
+        let ready = prepare(&ask).await.map_err(|e| e.0)?;
         let mut stream = node.open(server, PROTO_MEET).await?;
         let seen = ready.seen.iter().map(ToString::to_string).collect();
         let at: Where = talk(&mut stream, Some(&Meet { v: 1, seen }))
