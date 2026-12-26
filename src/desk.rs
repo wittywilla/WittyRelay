@@ -143,7 +143,12 @@ impl Desk {
     }
 
     /// Takes a registration from a stream of [`crate::protocol::PROTO_REGISTER`]. `ip` is where it came from.
-    pub async fn register(&self, peer: PeerId, ip: Option<IpAddr>, mut stream: libp2p::Stream) {
+    pub async fn register(
+        &self,
+        peer: PeerId,
+        ip: Option<IpAddr>,
+        mut stream: libp2p_stream::Stream,
+    ) {
         let talk = async {
             let read = read_message::<_, RegisterRequest>(&mut stream, MAX_REGISTER).await;
             let mut answer = match read {
@@ -195,7 +200,7 @@ impl Desk {
     }
 
     /// Answers a stream of [`crate::protocol::PROTO_INFO`]: what the relay allows.
-    pub async fn info(&self, mut stream: libp2p::Stream) {
+    pub async fn info(&self, mut stream: libp2p_stream::Stream) {
         let offer = self.offer();
         let answer = write_message(&mut stream, &offer, MAX_ANSWER);
         let _ = tokio::time::timeout(Duration::from_secs(10), answer).await;

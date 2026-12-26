@@ -19,5 +19,9 @@ libp2p-identity = { version = "0.3", features = ["peerid"] }
 libp2p-swarm = "0.48"
 tracing = "0.1"
 
+[dev-dependencies]
+libp2p = { version = "0.57", default-features = false, features = ["macros", "noise", "tcp", "tokio", "yamux"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
 [lints.rust]
 unsafe_code = "forbid"

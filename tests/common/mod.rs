@@ -228,7 +228,7 @@ impl Node {
         });
     }
 
-    pub async fn open(&self, peer: PeerId, proto: &str) -> Result<libp2p::Stream, String> {
+    pub async fn open(&self, peer: PeerId, proto: &str) -> Result<libp2p_stream::Stream, String> {
         let mut c = self.control.clone();
         c.open_stream(
             peer,
@@ -266,7 +266,7 @@ impl Node {
         &self,
         relay_addr: &Multiaddr,
         server: PeerId,
-    ) -> Result<libp2p::Stream, String> {
+    ) -> Result<libp2p_stream::Stream, String> {
         let circuit = relay_addr
             .clone()
             .with(Protocol::P2pCircuit)

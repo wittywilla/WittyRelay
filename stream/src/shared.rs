@@ -10,9 +10,9 @@ use std::{
 use futures::channel::mpsc;
 use libp2p_core::{Multiaddr, multiaddr::Protocol};
 use libp2p_identity::PeerId;
-use libp2p_swarm::{ConnectionId, Stream, StreamProtocol};
+use libp2p_swarm::{ConnectionId, StreamProtocol};
 
-use crate::{AlreadyRegistered, IncomingStreams, handler::NewStream};
+use crate::{AlreadyRegistered, IncomingStreams, Stream, handler::NewStream};
 
 /// How good a connection is, the best last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

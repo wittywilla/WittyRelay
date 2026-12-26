@@ -955,7 +955,7 @@ impl Core {
         }
     }
 
-    async fn handle_register(self: Arc<Self>, peer: PeerId, mut s: libp2p::Stream) {
+    async fn handle_register(self: Arc<Self>, peer: PeerId, mut s: libp2p_stream::Stream) {
         let wait = self.cfg().register_wait.unwrap_or(REGISTER_WAIT);
         let ip = self.table.ip_of_peer(&peer).unwrap_or(NO_IP);
         let started = tokio::time::Instant::now();

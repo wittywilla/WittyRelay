@@ -126,7 +126,9 @@ impl Way {
             .map_err(wrong)?;
         let asking = node::Asking::new(&self.node);
         let headers: Vec<(String, String)> = headers
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| (p[0].clone(), p[1].clone()))
             .collect();
         let answer = http::ask(Flow::new(stream), method, path, &headers, body)
@@ -145,13 +147,16 @@ impl Way {
     }
 }
 
+/// An answer that is still being read, and what counts it as under way.
+type Open = (http::Answer<Flow<libp2p_stream::Stream>>, node::Asking);
+
 /// What the server answered.
 #[wasm_bindgen]
 pub struct Answer {
     #[wasm_bindgen(readonly)]
     pub status: u16,
     headers: Vec<String>,
-    inner: Rc<RefCell<Option<(http::Answer<Flow<libp2p::Stream>>, node::Asking)>>>,
+    inner: Rc<RefCell<Option<Open>>>,
 }
 
 #[wasm_bindgen]

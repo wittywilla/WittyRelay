@@ -12,6 +12,9 @@ Changed:
 - **Many at once.** The original lets a stream wait until the one asked for before it is there, a round trip each. A
   page with forty pictures waited four seconds on a line of 100 ms. Here up to a hundred are asked for at once.
 - **None lost.** When several streams come in at the same moment, the original drops those that aren't fetched at once.
+- **None left waiting.** A stream ends with its connection, whichever side closes that. yamux 0.14 says nothing to its
+  streams when this side does, and a film that was loading through a relay waited for ever once a better connection
+  took the relay's place. `libp2p_stream::Stream` is what `open_stream` and `accept` give.
 - **None kept.** What belongs to a closed connection is forgotten.
 - **Through a relay on purpose.** `Control::prefer_relay` sends a peer's new streams through a relay although there is a
   straight connection, for when that is slower. `IncomingStreams::next_with_way` says which way a stream came.

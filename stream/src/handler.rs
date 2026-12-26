@@ -14,11 +14,11 @@ use futures::{
 };
 use libp2p_identity::PeerId;
 use libp2p_swarm::{
-    self as swarm, ConnectionHandler, ConnectionId, Stream, StreamProtocol,
+    self as swarm, ConnectionHandler, ConnectionId, StreamProtocol,
     handler::{ConnectionEvent, DialUpgradeError, FullyNegotiatedInbound, FullyNegotiatedOutbound},
 };
 
-use crate::{OpenStreamError, shared::Shared, upgrade::Upgrade};
+use crate::{OpenStreamError, Stream, shared::Shared, stream::Lasts, upgrade::Upgrade};
 
 /// How many streams may be asked for at once. The other end takes 128.
 const AT_ONCE: usize = 100;
@@ -31,6 +31,8 @@ pub struct Handler {
     receiver: mpsc::Receiver<NewStream>,
     /// How many streams are being asked for.
     asking: usize,
+    /// Its streams learn from this that the connection is over.
+    lasts: Lasts,
 }
 
 impl Handler {
@@ -44,6 +46,7 @@ impl Handler {
             shared,
             receiver,
             asking: 0,
+            lasts: Lasts::new(),
             connection,
             remote,
         }
@@ -111,7 +114,7 @@ impl ConnectionHandler for Handler {
                 Shared::lock(&self.shared).on_inbound_stream(
                     self.connection,
                     self.remote,
-                    stream,
+                    self.lasts.stream(stream),
                     protocol,
                 );
             }
@@ -120,7 +123,7 @@ impl ConnectionHandler for Handler {
                 info,
             }) => {
                 self.asking -= 1;
-                let _ = info.sender.send(Ok(stream));
+                let _ = info.sender.send(Ok(self.lasts.stream(stream)));
             }
             ConnectionEvent::DialUpgradeError(DialUpgradeError { error, info }) => {
                 self.asking -= 1;
