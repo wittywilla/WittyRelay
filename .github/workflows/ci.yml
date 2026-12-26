@@ -111,7 +111,7 @@ jobs:
           curl -fsS http://127.0.0.1:8080/info
           docker logs relay
           test "$(docker inspect -f '{{.Config.User}}' wittyrelay:ci)" = "65532:65532"
-          docker exec relay wittyrelay code | grep -q "^wittyrelay:"
+          docker exec relay wittyrelay code | grep "^wittyrelay:" >/dev/null
           if docker run --rm -e WITTYRELAY_KBPS=fast wittyrelay:ci; then echo "a bad setting was taken"; exit 1; fi
       - name: The admin page, read-only and non-root, from setup to a saved setting
         run: bash scripts/docker-admin-check.sh wittyrelay:ci
