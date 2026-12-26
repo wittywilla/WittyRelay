@@ -4,5 +4,4 @@
 docker-compose.yml
 e2e
 docs
-scripts
 target

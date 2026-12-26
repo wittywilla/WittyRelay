@@ -40,13 +40,14 @@ jobs:
           export WITTYRELAY_VERSION="${GITHUB_REF_NAME#v}"
           if [ "$RUNNER_OS" = Linux ]; then
             pip install --quiet ziglang==0.15.2 && cargo install --locked cargo-zigbuild --version 0.25.1
-            cargo zigbuild --release --locked --target "$TARGET"
+            sh scripts/build.sh "$TARGET" zigbuild
           else
-            cargo build --release --locked --target "$TARGET"
+            sh scripts/build.sh "$TARGET"
           fi
           mkdir out
           cp target/"$TARGET"/release/wittyrelay* out/ && cd out && rm -f *.d *.pdb
           mv wittyrelay* "$NAME"
+          sh ../scripts/no-paths.sh "$NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
